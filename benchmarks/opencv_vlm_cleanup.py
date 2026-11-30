@@ -5,10 +5,11 @@ OpenCV + Library + VLM cleanup — benchmark for a new step after the determinis
   1. OpenCV standard detection        per-element blob boxes                       (AutoMap, unchanged)
   2. Material library                 multi-element union regions + library names   (AutoMap, unchanged)
   3. VLM cleanup (NEW)                the VLM sees the all-element composite with the library boxes drawn
-                                      and numbered (R1, R2 …) + their JSON, and returns:
-                                        - merged / tightened boxes with less overlap (each lists the R ids
-                                          it came from — library names are kept, never renamed)
-                                        - "Undetected particle #k": particles visible in the image with no box
+                                      and numbered (R1, R2 …) + their JSON, and only decides which boxes mark
+                                      the SAME particle (groups of R ids). Each output box is the union of its
+                                      group's boxes, computed in code — the VLM never draws coordinates, and
+                                      library names are kept, never renamed. Goal: fewer, non-overlapping boxes
+                                      without hand-tuning union parameters per scan.
   4. Output                           composite with the new boxes + cleanup.json per sample
 
 Usage (from the repo root):
@@ -38,29 +39,29 @@ VLM_SIZE = 1024  # composite sent to the VLM (nearest-neighbour upscale of the 1
 SYSTEM = (
     "You are an XRF (X-ray fluorescence) image analyst. A deterministic pipeline (OpenCV blob detection + a "
     "materials library) drew bounding boxes for multi-element particles on an all-element composite image. "
-    "Its boxes often overlap: the same particle is reported several times by different element groups, or one "
-    "particle is split into pieces. Your job is to clean the boxes up so each real particle has one good box, "
-    "and to point out particles that have no box at all. You never rename materials. Return ONLY valid JSON."
+    "Its boxes overlap heavily: the same particle is reported several times by different element groups, or one "
+    "particle is split into pieces. Your only job is to decide which boxes belong to the same particle, so each "
+    "real particle ends up as one box and overlap between boxes is as low as possible. You do not draw new "
+    "boxes, look for new particles, or rename materials. Return ONLY valid JSON."
 )
 
-RULES = """TASK
-1. MERGE: boxes that mark the SAME particle (overlapping, nested or touching boxes on one blob) become ONE output
-   box covering that particle. List the input ids it came from in "merged_from".
-2. TIGHTEN: fit each output box to the particle you see in the image (exclude dark background). Output boxes
-   should not overlap unless two distinct particles really touch.
-3. KEEP: a box that is already fine stays as its own output box with "merged_from": [its id].
-   Every input id (R1 … Rn) must appear in exactly one output box's "merged_from" — do not drop any.
-4. Do NOT rename anything — material names stay as given; you only reorganize locations.
-5. UNDETECTED: list bright particles clearly visible in the image that NO input box covers, as
-   "Undetected particle #1", "#2", … with a box and a short description (colour / likely elements).
-   Only clear particles — not noise. Use [] if there are none.
-6. Coordinates are FRACTIONS of the image: x1, y1, x2, y2 between 0 and 1, (0,0) = top-left, x1 < x2, y1 < y2.
-7. "note": ONE short sentence per output box (why merged / tightened / kept). "summary": 1–2 sentences overall."""
+RULES = """TASK — group the input boxes by particle
+1. GROUP: input boxes that mark the SAME particle (overlapping, nested or touching boxes on one blob, or pieces of
+   one split particle) go into ONE group. List their ids in "merged_from".
+2. The output box of a group is computed for you as the union (enclosing rectangle) of its input boxes — you do
+   NOT give coordinates. So only group boxes that really are one particle; grouping two separate particles makes
+   one oversized box.
+3. REDUCE OVERLAP: after grouping, look at which groups would still overlap. If an overlap is the same particle,
+   merge those groups too. Leave an overlap only when two distinct particles really touch or sit inside each
+   other's box — say so in the note.
+4. KEEP: a box that is already its own particle stays as its own group with "merged_from": [its id].
+   Every input id (R1 … Rn) must appear in exactly one group — do not drop any.
+5. Do NOT rename anything — material names stay as given; you only decide which boxes go together.
+6. "note": ONE short sentence per group (why merged / why kept separate). "summary": 1–2 sentences overall."""
 
-SCHEMA = ('{"boxes": [{"id": "B1", "x1": 0.10, "y1": 0.20, "x2": 0.18, "y2": 0.27, "merged_from": ["R3", "R7"], '
-          '"note": "R3 and R7 mark the same Fe-rich particle; merged and tightened."}], '
-          '"undetected": [{"id": "Undetected particle #1", "x1": 0.50, "y1": 0.60, "x2": 0.53, "y2": 0.64, '
-          '"description": "small bright green spot, no box"}], "summary": "..."}')
+SCHEMA = ('{"groups": [{"merged_from": ["R3", "R7"], '
+          '"note": "R3 and R7 mark the same Fe-rich particle (nested boxes)."}, '
+          '{"merged_from": ["R4"], "note": "Separate Ca particle, no overlap."}], "summary": "..."}')
 
 
 # ── geometry ───────────────────────────────────────────────────────────────────
@@ -74,6 +75,30 @@ def _inter(a, b):
 def overlap_pairs(boxes: list) -> int:
     """Number of box pairs whose areas intersect at all."""
     return sum(1 for i in range(len(boxes)) for j in range(i + 1, len(boxes)) if _inter(boxes[i], boxes[j]) > 0)
+
+
+def union_box(boxes: list) -> dict:
+    return {"x1": min(b["x1"] for b in boxes), "y1": min(b["y1"] for b in boxes),
+            "x2": max(b["x2"] for b in boxes), "y2": max(b["y2"] for b in boxes)}
+
+
+def _touch(a, b, gap=0.01):
+    return (min(a["x2"], b["x2"]) - max(a["x1"], b["x1"]) >= -gap and
+            min(a["y2"], b["y2"]) - max(a["y1"], b["y1"]) >= -gap)
+
+
+def is_connected(boxes: list) -> bool:
+    """True if the boxes form one chain of overlapping/touching boxes (a sanity flag for VLM groups)."""
+    if len(boxes) < 2:
+        return True
+    reached, todo = {0}, [0]
+    while todo:
+        i = todo.pop()
+        for j in range(len(boxes)):
+            if j not in reached and _touch(boxes[i], boxes[j]):
+                reached.add(j)
+                todo.append(j)
+    return len(reached) == len(boxes)
 
 
 def _clean_box(d: dict):
@@ -158,42 +183,40 @@ def parse_reply(text: str) -> dict:
 
 
 def postprocess(reply: dict, regions: list) -> dict:
-    """VLM reply → final boxes (every R id in exactly one box) + undetected list + stats."""
+    """VLM groups → final boxes (every R id in exactly one box, box = union of its group) + stats."""
     by_id = {r["rid"]: r for r in regions}
     seen, boxes = set(), []
-    for k, ob in enumerate(reply.get("boxes", []) or [], 1):
-        if not isinstance(ob, dict):
+    groups = reply.get("groups")
+    if groups is None:  # older prompt format used "boxes"
+        groups = reply.get("boxes", [])
+    for g in groups or []:
+        if not isinstance(g, dict):
             continue
-        box = _clean_box(ob)
-        ids = [str(x) for x in ob.get("merged_from") or [] if str(x) in by_id and str(x) not in seen]
-        if not box or not ids:
+        ids = [str(x) for x in g.get("merged_from") or [] if str(x) in by_id and str(x) not in seen]
+        if not ids:
             continue
         seen.update(ids)
-        boxes.append({"box": box, "merged_from": ids, "note": str(ob.get("note", "")), "source": "vlm"})
+        boxes.append({"merged_from": ids, "note": str(g.get("note", "")), "source": "vlm"})
     for r in regions:  # anything the VLM left out stays as its own box, so nothing disappears
         if r["rid"] not in seen:
-            boxes.append({"box": r["box"], "merged_from": [r["rid"]], "source": "kept",
+            boxes.append({"merged_from": [r["rid"]], "source": "kept",
                           "note": "not returned by the VLM — kept unchanged"})
     for k, bx in enumerate(boxes, 1):
         mem = [by_id[i] for i in bx["merged_from"]]
         bx["id"] = f"B{k}"
+        bx["box"] = union_box([m["box"] for m in mem])
+        bx["connected"] = is_connected([m["box"] for m in mem])
         bx["elements"] = sorted({e for m in mem for e in m["elements"]})
         bx["library"] = [{"region": m["rid"], "union_id": m["union_id"], "name": m["material"],
                           "confidence": m.get("confidence"), "elements": m["elements"]} for m in mem]
-    undetected = []
-    for k, u in enumerate(reply.get("undetected", []) or [], 1):
-        box = _clean_box(u) if isinstance(u, dict) else None
-        if box:
-            undetected.append({"id": f"Undetected particle #{len(undetected) + 1}", "box": box,
-                               "description": str(u.get("description", ""))})
     stats = {"library_regions": len(regions), "vlm_boxes": len(boxes),
              "merged_boxes": sum(len(b["merged_from"]) > 1 for b in boxes),
              "regions_merged": sum(len(b["merged_from"]) for b in boxes if len(b["merged_from"]) > 1),
              "kept_unreturned": sum(b["source"] == "kept" for b in boxes),
+             "disconnected_groups": sum(not b["connected"] for b in boxes),
              "overlap_pairs_library": overlap_pairs([r["box"] for r in regions]),
-             "overlap_pairs_vlm": overlap_pairs([b["box"] for b in boxes]),
-             "undetected": len(undetected)}
-    return {"boxes": boxes, "undetected": undetected, "summary": str(reply.get("summary", "")), "stats": stats}
+             "overlap_pairs_vlm": overlap_pairs([b["box"] for b in boxes])}
+    return {"boxes": boxes, "summary": str(reply.get("summary", "")), "stats": stats}
 
 
 # ── step 3 on one run ──────────────────────────────────────────────────────────
@@ -255,7 +278,7 @@ def cleanup_run(run_dir: pathlib.Path, dry_run: bool = False) -> dict:
                                                    max_tokens=int(ccfg.get("max_tokens", 16384)), meta=meta)
                 (out / "reply.txt").write_text(text)
                 reply = parse_reply(text)
-                meta["parse_status"] = "ok" if reply.get("boxes") else "failed"
+                meta["parse_status"] = "ok" if reply.get("groups") else "failed"
                 res.update(postprocess(reply, regions))
                 res["files"]["reply"] = f"{s}/vlm_cleanup/reply.txt"
             except Exception as ex:
@@ -267,12 +290,10 @@ def cleanup_run(run_dir: pathlib.Path, dry_run: bool = False) -> dict:
             st = res["stats"]
             print(f"  [{s}] {st['library_regions']} library regions → {st['vlm_boxes']} VLM boxes "
                   f"({st['regions_merged']} merged into {st['merged_boxes']}), overlapping pairs "
-                  f"{st['overlap_pairs_library']} → {st['overlap_pairs_vlm']}, {st['undetected']} undetected"
+                  f"{st['overlap_pairs_library']} → {st['overlap_pairs_vlm']}, "
+                  f"{st['disconnected_groups']} non-touching group(s)"
                   + (f" · ERROR {res['error']}" if res["error"] else ""))
-        save_rgb(draw_boxes(draw_boxes(big, [b["box"] for b in res["boxes"]], (60, 230, 90),
-                                       [b["id"] for b in res["boxes"]]),
-                            [u["box"] for u in res["undetected"]], (255, 80, 220),
-                            [f"U{k}" for k in range(1, len(res["undetected"]) + 1)], dashed=True),
+        save_rgb(draw_boxes(big, [b["box"] for b in res["boxes"]], (60, 230, 90), [b["id"] for b in res["boxes"]]),
                  out / "3_vlm_boxes.png")
         (out / "cleanup.json").write_text(json.dumps(res, indent=2))
         sd["vlm_cleanup"] = res

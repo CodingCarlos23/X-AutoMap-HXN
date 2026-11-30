@@ -214,8 +214,9 @@
     and the library turns overlapping blobs into multi-element regions with library names, but the result often has
     several boxes on the same particle (different element groups report it separately, or one particle is split).
     The <b>VLM cleanup</b> step shows a VLM the all-element composite with those boxes drawn and numbered, plus their
-    JSON, and asks it to merge boxes that mark the same particle, tighten them, and list particles nobody boxed.
-    It never renames anything: material names stay the library's. Benchmark only for now (sample 1); the design may
+    JSON, and asks it only which boxes mark the same particle. Each output box is the union of its group, computed in
+    code, so the VLM never draws coordinates. The idea: let the VLM adapt per scan instead of hand-tuning union
+    parameters for every sample. It never renames anything: material names stay the library's. Benchmark only for now (sample 1); the design may
     still change.
   </div>
 
@@ -252,16 +253,14 @@ flowchart TB
     subgraph VL["④ VLM CLEANUP — one call per sample"]
         direction LR
         V1{{"<b>VLM</b><br/><small>query&#95;vlm&#95;text()<br/>image + JSON + rules</small>"}}
-        V2("<b>Merge + tighten</b><br/><small>same particle → one box B#<br/>merged&#95;from lists the R ids</small>")
-        V3("<b>Undetected</b><br/><small>'Undetected particle #1, #2 …'<br/>visible but unboxed</small>")
-        V4("<b>Checks in code</b><br/><small>every R in exactly one B<br/>count overlaps before / after</small>")
+        V2("<b>Group by particle</b><br/><small>same particle → one group<br/>merged&#95;from lists the R ids</small>")
+        V4("<b>Boxes + checks in code</b><br/><small>box = union of group · every R in one B<br/>overlaps before / after · non-touching groups</small>")
         V1 e5@==> V2 e6@==> V4
-        V1 e7@==> V3
     end
 
     subgraph OUT["⑤ OUTPUTS — runs/&lt;run&gt;/automap&#95;0/vlm&#95;cleanup/"]
         direction LR
-        O1@{ shape: doc, label: "<b>cleanup.json</b><br/><small>B boxes · library names kept<br/>undetected · stats</small>" }
+        O1@{ shape: doc, label: "<b>cleanup.json</b><br/><small>B boxes · library names kept<br/>stats</small>" }
         O2@{ shape: docs, label: "<b>1 / 2 / 3 PNGs</b><br/><small>initial · library · VLM boxes</small>" }
         O3@{ shape: doc, label: "<b>opencv&#95;vlm&#95;cleanup.html</b><br/><small>3 panels side by side</small>" }
         O1 ~~~ O2 ~~~ O3
@@ -282,7 +281,6 @@ flowchart TB
     e4b@{ animate: true }
     e5@{ animate: true }
     e6@{ animate: true }
-    e7@{ animate: true }
     e8@{ animate: true }
 
     classDef input  fill:#e8f5e9,stroke:#2e7d32,stroke-width:1.5px,color:#1b5e20
@@ -326,9 +324,9 @@ flowchart TB
       <li><div class="step-content"><h3>OpenCV standard detection</h3><p>Each element TIFF is normalized and dilated and OpenCV finds blob boxes, exactly as AutoMap does today (sample 1: 276 boxes over 14 elements).</p></div></li>
       <li><div class="step-content"><h3>Material library</h3><p>Within each element group, overlapping blobs form multi-element unions; their element ratios are matched against the materials library, giving a name or "no library match" (sample 1: 44 regions). This is deterministic and unchanged.</p></div></li>
       <li><div class="step-content"><h3>Build the VLM input</h3><p>The same all-element RGB composite as before, upscaled to 1024 px, with every library region drawn as a numbered yellow box (R1 … Rn). Alongside it, a JSON-like list of each region: box, elements, library name, ratios. Colours repeat across the 14 elements, so the prompt tells the VLM to read elements from the list, not the colour.</p></div></li>
-      <li><div class="step-content"><h3>VLM cleanup</h3><p>One call per sample. The VLM merges boxes that mark the same particle into one (listing the R ids it merged), tightens boxes to what it sees, keeps good boxes as they are, and lists clear particles that no box covers as "Undetected particle #1, #2 …". It does not rename anything.</p></div></li>
+      <li><div class="step-content"><h3>VLM cleanup</h3><p>One call per sample. The VLM groups boxes that mark the same particle (listing the R ids in each group), keeps merging while groups still overlap on one particle, and leaves boxes that are already their own particle alone. It returns no coordinates and does not rename anything.</p></div></li>
       <li><div class="step-content"><h3>Checks in code</h3><p>Every R id must end up in exactly one output box: anything the VLM leaves out is kept unchanged and marked. Boxes are clamped to the image. Overlapping box pairs are counted before and after, so the improvement is measured, not assumed; some overlap may remain.</p></div></li>
-      <li><div class="step-content"><h3>Outputs</h3><p><code>cleanup.json</code> (new boxes with their original library names, undetected particles, stats), the three stage images, and a report with the three panels side by side: initial OpenCV boxes, library regions, VLM-cleaned boxes.</p></div></li>
+      <li><div class="step-content"><h3>Outputs</h3><p><code>cleanup.json</code> (new boxes with their original library names, stats), the three stage images, and a report with the three panels side by side: initial OpenCV boxes, library regions, VLM-cleaned boxes.</p></div></li>
     </ol>
   </div>
 
@@ -345,8 +343,8 @@ flowchart TB
 
   <div class="summary">
     <h2>Summary</h2>
-    <p><b>The VLM cleanup step tests whether a VLM can turn the library's crowded, overlapping regions into one clean box per particle, and spot particles the deterministic pipeline missed.</b> Detection and naming stay deterministic; the VLM only reorganizes locations, and every change is traceable through the R ids each new box lists.</p>
-    <p>Its output is an LLM result and needs manual review: the report shows the before/after side by side, counts overlaps at each stage, and flags anything the VLM did not return. Undetected particles are suggestions to check, not confirmed detections.</p>
+    <p><b>The VLM cleanup step tests whether a VLM can turn the library's crowded, overlapping regions into one box per particle with as little overlap as possible.</b> Detection, naming and box coordinates stay deterministic; the VLM only decides which boxes belong together, and every change is traceable through the R ids each new box lists.</p>
+    <p>Its output is an LLM result and needs manual review: the report shows the before/after side by side, counts overlaps at each stage,, flags anything the VLM did not return, and flags groups whose boxes do not touch.</p>
   </div>
 
 </main>

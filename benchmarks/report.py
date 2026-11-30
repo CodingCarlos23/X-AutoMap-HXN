@@ -1314,7 +1314,7 @@ def write_runs_index(runs_dir: pathlib.Path):
             f'<td{" class=err" if cut or bad else ""}>{cut} cut off · {bad} failed</td>'
             + (f'<td>VLM cleanup: {sum(x["library_regions"] for x in cl)} library regions → '
                f'{sum(x["vlm_boxes"] for x in cl)} boxes · overlaps {sum(x["overlap_pairs_library"] for x in cl)} → '
-               f'{sum(x["overlap_pairs_vlm"] for x in cl)} · {sum(x["undetected"] for x in cl)} undetected</td>' if cl
+               f'{sum(x["overlap_pairs_vlm"] for x in cl)} · {sum(x.get("disconnected_groups", 0) for x in cl)} non-touching groups</td>' if cl
                else f'<td>{groups} found by all 3 · {shared} material matches</td>' if has_l3
                else f'<td>{groups} groups · {shared} found by det + VLM</td>')
             + f'<td><details><summary>{len(r["methods"])} methods</summary><ul class="mlist">{per}</ul></details></td></tr>')
