@@ -201,3 +201,9 @@ CLAUDE.md
 
 # Benchmark run outputs (regenerable)
 benchmarks/runs/
+
+# VLM feedback tool data (feedback/app/ is code; lessons.md is kept)
+feedback/sessions/
+feedback/evaluations/
+feedback/memory/*
+!feedback/memory/lessons.md

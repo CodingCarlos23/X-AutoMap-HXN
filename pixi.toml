@@ -25,6 +25,7 @@ torchvision = "0.22.*"
 
 [tasks]
 automap = "python -m automap_hxn.main"
+feedback = "python feedback/app/server.py"
 
 [pypi-dependencies]
 automap_hxn = { path = ".", editable = true }

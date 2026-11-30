@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VLM Feedback — HXN AutoMap</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <b>VLM Feedback</b>
+    <span>HXN AutoMap · review VLM boxes, teach the next run</span>
+  </div>
+  <div class="source">
+    <label>Run <select id="sel-run" disabled><option>Demo data</option></select></label>
+    <label>Sample <select id="sel-sample" disabled><option>demo_0</option></select></label>
+    <label>Method <select id="sel-method" disabled><option>vlm:car_standalone</option></select></label>
+    <span class="badge" id="data-badge" title="Loading real runs is not built yet — the page shows built-in demo data">demo data</span>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="review" aria-selected="true">Review</button>
+    <button role="tab" data-tab="memory">Memory</button>
+    <button role="tab" data-tab="evaluate">Evaluate</button>
+  </nav>
+</header>
+
+<!-- ───────────────────────────── Review ───────────────────────────── -->
+<main id="tab-review" class="tab review">
+  <section class="viewer">
+    <div class="toolbar">
+      <span class="seg" data-ctl="mode" role="group" aria-label="Mode">
+        <button data-v="select" title="Click boxes to review them (S)">Select <kbd>S</kbd></button>
+        <button data-v="missed" title="Drag on the image to circle a particle the VLM missed (M)">Circle missed <kbd>M</kbd></button>
+      </span>
+      <span class="seg" data-ctl="boxes" role="group" aria-label="Boxes">
+        <button data-v="on">Boxes on</button><button data-v="off">Boxes off</button>
+      </span>
+      <span class="seg" data-ctl="zoom" role="group" aria-label="Zoom">
+        <button data-act="zoom-out" title="Zoom out (−)">−</button>
+        <button data-act="zoom-fit" title="Fit to window (0)" id="zoom-label">Fit</button>
+        <button data-act="zoom-in" title="Zoom in (+)">+</button>
+      </span>
+      <div class="chips" id="element-chips" aria-label="Elements shown"></div>
+    </div>
+    <div class="stage-scroll" id="stage-scroll">
+      <div class="stage" id="stage">
+        <img id="composite" alt="All-element composite">
+        <svg id="overlay" viewBox="0 0 1 1" preserveAspectRatio="none"></svg>
+      </div>
+    </div>
+    <div class="hint" id="mode-hint"></div>
+  </section>
+
+  <aside class="side">
+    <div class="card">
+      <h3>Progress</h3>
+      <div class="bar"><i id="progress-fill"></i></div>
+      <div class="stats" id="stats"></div>
+    </div>
+
+    <div class="card" id="detail-card">
+      <h3>Selected <span class="mut" id="detail-id">—</span></h3>
+      <div id="detail-body" class="mut">Click a box on the image, or press <kbd>N</kbd> for the next unreviewed box.</div>
+      <div id="detail-actions" hidden>
+        <div class="verdict">
+          <button class="v-good" data-verdict="good" title="Correct box (G)">✓ Good <kbd>G</kbd></button>
+          <button class="v-bad" data-verdict="bad" title="Wrong box (B)">✗ Bad <kbd>B</kbd></button>
+          <button class="v-clear" data-verdict="" title="Remove the mark">Clear</button>
+        </div>
+        <div class="reasons" id="reasons" hidden>
+          <span class="lbl">Why is it bad?</span>
+          <div class="chips"></div>
+        </div>
+        <label class="lbl" for="comment">Comment <span class="mut">(optional)</span></label>
+        <textarea id="comment" rows="3" placeholder="e.g. faint halo next to bright Fe — it is a real particle"></textarea>
+        <div class="nav">
+          <button data-act="prev" title="Previous box (P)">← Prev <kbd>P</kbd></button>
+          <button data-act="next" title="Next unreviewed box (N)">Next <kbd>N</kbd> →</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card list-card">
+      <h3>All marks</h3>
+      <div class="filter seg" data-ctl="list" role="group">
+        <button data-v="all">All</button><button data-v="todo">To do</button>
+        <button data-v="good">Good</button><button data-v="bad">Bad</button><button data-v="missed">Missed</button>
+      </div>
+      <ul class="marks" id="marks"></ul>
+    </div>
+
+    <div class="card actions">
+      <button class="primary" data-act="save" title="Save to feedback/sessions/… (Ctrl+S)">Save session</button>
+      <button data-act="preview">Preview JSON</button>
+      <button data-act="help" title="Keyboard shortcuts (?)">Shortcuts</button>
+    </div>
+  </aside>
+</main>
+
+<!-- ───────────────────────────── Memory ───────────────────────────── -->
+<main id="tab-memory" class="tab two" hidden>
+  <section class="card">
+    <h3>lessons.md <span class="mut" id="lessons-version">— no version yet</span></h3>
+    <p class="mut">Short rules distilled from every review. They are added to the prompt of the next "with memory" run.</p>
+    <pre class="lessons" id="lessons">No lessons yet. Review a sample, save it, then click “Distill lessons”.</pre>
+    <div class="row">
+      <button class="primary" data-act="distill">Distill lessons</button>
+      <button data-act="lessons-reload">Reload</button>
+    </div>
+  </section>
+  <section class="card">
+    <h3>Feedback log</h3>
+    <p class="mut">Every saved mark, append-only (<code>feedback/memory/feedback_log.jsonl</code>).</p>
+    <div class="stats" id="log-stats"><div><b>—</b><span>items</span></div><div><b>—</b><span>sessions</span></div></div>
+    <h3>Versions</h3>
+    <ul class="marks" id="lesson-versions"><li class="mut">None yet.</li></ul>
+    <h3>Example crops</h3>
+    <div class="crops" id="crops"><span class="mut">Good / bad / missed crops appear here after distilling.</span></div>
+  </section>
+</main>
+
+<!-- ───────────────────────────── Evaluate ───────────────────────────── -->
+<main id="tab-evaluate" class="tab" hidden>
+  <section class="card">
+    <h3>Did memory help?</h3>
+    <p class="mut">Run the next sample twice — with and without <code>lessons.md</code> — annotate it here, then score both runs
+      against your annotations.</p>
+    <table class="tbl">
+      <thead><tr><th>Run</th><th>Memory version</th><th>Boxes</th><th>Precision</th><th>Recall</th><th>F1</th></tr></thead>
+      <tbody>
+        <tr><td>Without memory (control)</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+        <tr><td>With memory</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+      </tbody>
+    </table>
+    <div class="row"><button class="primary" data-act="evaluate">Score runs</button></div>
+  </section>
+</main>
+
+<!-- modal + toast -->
+<div class="modal" id="modal" hidden>
+  <div class="modal-box">
+    <div class="modal-head"><b id="modal-title"></b><button data-act="modal-close" aria-label="Close">✕</button></div>
+    <div id="modal-body"></div>
+  </div>
+</div>
+<div class="toast" id="toast" hidden></div>
+<div class="tip" id="tip" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>
