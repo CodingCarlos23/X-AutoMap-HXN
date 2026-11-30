@@ -82,6 +82,14 @@ DEFAULT_PRICING = {
     "claude-opus-4-7": [5.0, 25.0],
     "claude-opus-4-8": [5.0, 25.0],
     "claude-fable-5": [10.0, 50.0],
+    "claude-fable-5-2": [8.0, 40.0],
+    "claude-opus-5-5": [4.0, 20.0],
+    "claude-sonnet-5-5": [2.0, 10.0],
+    "gpt-5.5": [5.0, 30.0],
+    "gpt-6-sol": [2.0, 10.0],
+    "gpt-6.1-sol": [2.0, 10.0],
+    "gpt-6.2-sol": [2.0, 10.0],
+    "gpt-6-astra": [10.0, 50.0],
 }
 
 

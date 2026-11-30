@@ -366,13 +366,46 @@ xdg-open benchmarks/runs/&lt;timestamp&gt;_test_samples/index.html</pre>
     <h2>Still To Do</h2>
     <ul class="todo-list">
       <li><strong>Hand-labeled ground truth</strong> (~20–30 tiles), so methods are scored on accuracy instead of agreement with each other. Without it, a VLM can never score higher than the method it is compared against.</li>
-      <li><strong>Open decisions:</strong> what the emoji markers are placed on, model / budget choice, whether to score explanation quality, and whether test TIFFs go in git.</li>
+      <li><strong>Open decisions:</strong> what the emoji markers are placed on, whether to score explanation quality, and whether test TIFFs go in git.</li>
       <li><strong>Prompt bank</strong> (TODO #10): compare several system prompts on the same data and pick the winner for the Feature Locator default.</li>
       <li><strong>Dilation for circle mode:</strong> the GUI multi-element workflow never dilates. Worth adding as a benchmark variant.</li>
       <li><strong>Circle prompt suffix:</strong> flower and car get a suffix telling the VLM the particles were replaced by markers on white; circle gets none, so its prompt still describes bright particles on a dark background. Add one to <code>compare_default.json</code>.</li>
       <li><strong>OpenCV + LLM in the GUI:</strong> built in the benchmark; the Feature Locator option is next.</li>
       <li><strong>Minimum area for markers:</strong> the circle / emoji transform has no minimum contour area, so any speck above the Otsu threshold becomes a marker (the car variant gives ~600 boxes per sample).</li>
     </ul>
+  </div>
+
+  <div class="card">
+    <h2>Model Choice: Claude vs GPT (2026-11-30)</h2>
+    <p>Model sweep <code>benchmarks/runs/20261125_173755_car5px_model_sweep</code>: the same <code>vlm:car_standalone</code> (5 px cells) method
+    on sample <code>automap_0</code>, 15 calls per model (14 element images + 1 material call); only the model changes. OpenCV found 276 boxes on
+    the same sample. Agreement is not accuracy: there is no hand-labeled ground truth yet. Cost = logged tokens × list price per 1M tokens
+    (Claude: Opus 5.5 $4/$20, Fable 5.2 $8/$40, Sonnet 5.5 $2/$10, Sonnet 4.6 $3/$15; OpenAI: gpt-6-sol and gpt-6.1-sol $2/$10, gpt-5.5 $5/$30,
+    gpt-6-astra $10/$50). Gateway billing may differ.</p>
+    <table class="file-table">
+      <thead><tr><th>Model</th><th>Boxes</th><th>Material regions</th><th>Cost</th><th>Run time</th><th>Per image call</th><th>Verdict</th></tr></thead>
+      <tbody>
+        <tr><td><code>claude-opus-5-5</code> ★ best</td><td>253</td><td>33</td><td>$0.68</td><td>146 s</td><td>10 s</td><td>Good: agrees most with the other strong models (F1 0.78–0.83), fast</td></tr>
+        <tr><td><code>claude-sonnet-5-5</code> ✔ chosen</td><td>228</td><td>20</td><td>$0.29</td><td>99 s</td><td>7 s</td><td>Good: cheapest and fastest; fewest boxes, may miss some particles</td></tr>
+        <tr><td><code>claude-fable-5-2</code></td><td>315</td><td>34</td><td>$1.93</td><td>201 s</td><td>20 s</td><td>Good but expensive: close to Opus (F1 0.83) at ~3× the cost</td></tr>
+        <tr><td><code>claude-sonnet-4-6</code></td><td>359</td><td>33</td><td>$0.70</td><td>243 s</td><td>23 s</td><td>OK but outdated: lowest agreement with the newer Claude models</td></tr>
+        <tr><td><code>gpt-6-sol</code></td><td>365</td><td>34</td><td>$0.84</td><td>229 s</td><td>35 s</td><td>Best GPT: closest to OpenCV (F1 0.51), but 3–5× slower than Claude</td></tr>
+        <tr><td><code>gpt-6.1-sol</code></td><td>451</td><td>92</td><td>$0.77</td><td>520 s</td><td>78 s</td><td>Bad: ~3× the regions of other models (splits particles), slow</td></tr>
+        <tr><td><code>gpt-5.5</code></td><td>325</td><td>25</td><td>$3.49</td><td>413 s</td><td>75 s</td><td>Bad: most expensive, slow, no quality gain</td></tr>
+        <tr><td><code>gpt-6-astra</code></td><td>447</td><td>&mdash;</td><td>$3.46</td><td>597 s</td><td>86 s</td><td>Bad: material call timed out (HTTP 504); slowest, expensive</td></tr>
+      </tbody>
+    </table>
+    <p style="margin-top:1rem"><b>Best of each.</b> Claude: <b>Opus 5.5</b> is the best model tested. It is at the center of the group of models
+    that agree with each other, finds a sensible number of boxes, and takes 10 s per image at $0.68. GPT: <b>gpt-6-sol</b> is the best OpenAI model.
+    It is the fastest GPT, finds a sensible number of boxes and regions, and matches OpenCV slightly better than the rest, but it is still 3–5× slower than Claude.</p>
+    <p><b>Decision.</b> Opus 5.5 is the best, but <b>Claude Sonnet 5.5 is the chosen model for now</b>. It is the cheapest ($0.29, under half of Opus)
+    and the fastest (7 s per image), and its results stay close to the stronger Claude models (F1 0.72–0.78). <b>GPT models are not used for now:</b>
+    they cost more for the same task and gave weaker results (slower, less consistent, over-split particles, and a gateway timeout). Revisit when
+    hand-labeled ground truth exists, which can show whether Sonnet 5.5's lower box count means misses or less noise.</p>
+    <p><b>Outside sources.</b> No published benchmark covers XRF images, and none compares Claude and GPT directly on boxing particles in
+    microscopy. On general 2026 object-detection benchmarks GPT-6 Astra has a small edge (first on Roboflow RF100-VL; tied with Claude Opus 5.5
+    on FindIt), while microscopy studies found GPT-5 boxes imprecise and some Claude Fable models refused whole scientific datasets. Our own
+    test on real XRF data is the more relevant evidence here, and it favors Claude.</p>
   </div>
 
 </main>
