@@ -14,6 +14,7 @@
     "model": "claude-sonnet-4-6",
     "variants": [
       "raw",
+      "enhanced",
       "standard",
       "circle",
       "flower",
@@ -22,6 +23,8 @@
     ],
     "normalize": true,
     "upscale": true,
+    "enhanced_scale": 6,
+    "enhanced_brightness": 5,
     "car_cell_px": 5,
     "car_stretch_pct": 95,
     "max_workers": 8,
@@ -30,6 +33,7 @@
     "sample_context": "urban aerosol PM",
     "prompt_suffix": {
       "raw": "",
+      "enhanced": "",
       "standard": "",
       "circle": "",
       "flower": "In this image each particle has been replaced by a flower emoji on a white background; treat every flower as one particle and box it.",

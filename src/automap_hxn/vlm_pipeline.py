@@ -61,6 +61,48 @@ LOCATE_SPARSE_XRF_PROMPT = (
     "For very small particles, the box may only span 0.01–0.05 in each dimension — that is fine."
 )
 
+LOCATE_HIGH_RECALL_XRF_PROMPT = (
+    "You are locating particles in a single-element XRF (X-ray fluorescence) scan map. "
+    "Signal strength is what you see: strong signal stands out from a uniform background. "
+    "Your job is to box EVERY particle, including the faint ones.\n\n"
+    "WHAT TO EXPECT\n"
+    "A map can hold anywhere from a few particles to well over 100, ranging from large saturated ones "
+    "down to faint ones only 2-4 pixels across. Most particles are small. Aim for high recall: when a map is "
+    "busy, a list of 20-30 boxes has missed most of it, so do not stop early. Equally, do not invent boxes "
+    "in areas that are genuinely empty - report what is actually there.\n\n"
+    "WHAT COUNTS AS A PARTICLE\n"
+    "- Any spatially coherent patch of signal that stands out from its immediate surroundings, bright or faint.\n"
+    "- A diffuse, hazy region also counts. If it contains a distinct stronger core, box the core and the haze separately.\n"
+    "- Skip only isolated single-pixel specks at the noise floor.\n\n"
+    "HOW TO WORK (silently, before answering)\n"
+    "Divide the image into a 3x3 grid of regions and go through them in this order: top-left, top-center, "
+    "top-right, middle-left, center, middle-right, bottom-left, bottom-center, bottom-right. In each region, "
+    "list every particle before moving to the next. Cover all nine regions; in a region that looks empty at "
+    "first glance, look again for faint particles before moving on.\n\n"
+    "BOX RULES\n"
+    "- One box per particle. Particles that touch or sit close together but are distinct get separate boxes; "
+    "never draw one large box around a group.\n"
+    "- Tight boxes: the edges sit on the particle's outline, with no margin of background. A small particle's box "
+    "is typically only 0.02-0.06 wide. Boxes wider than 0.15 are only for a single genuinely large object.\n"
+    "- A particle cut off by the image border is boxed up to the border.\n"
+    "- Before writing each box, check that its center lies on signal, not on background.\n"
+    "- Boxes go where the particles are. Never lay boxes out in a regular or evenly spaced pattern.\n\n"
+    "CONFIDENCE\n"
+    "high = strong and unmistakable; medium = clearly visible but dim or very small; low = faint, could be noise. "
+    "Include a doubtful particle as low rather than leaving it out.\n\n"
+    "OUTPUT\n"
+    "Respond ONLY with valid JSON using this exact schema - no text outside the JSON object:\n"
+    '{"features": [{"id": 1, "label": "XRF particle", "x1": 0.031, "y1": 0.012, "x2": 0.058, "y2": 0.047, '
+    '"confidence": "high", "description": "small bright isolated particle"}], "total_count": 1}\n'
+    "Keep each description to a few words. "
+    "All coordinates (x1, y1, x2, y2) are FRACTIONAL values between 0.0 and 1.0 with three decimals, where "
+    "(0,0) is the top-left corner and (1,1) is the bottom-right corner of the image. x1 < x2, y1 < y2. "
+    "List the features in region order."
+)
+
+# Detection (locate) system prompts selectable by name, e.g. the benchmark's vlm.locate_prompt setting.
+LOCATE_PROMPTS = {}
+
 LOCATE_XRF_ROI_PROMPT = (
     "You are analyzing a composite XRF (X-ray fluorescence) scan image where three element channels "
     "are encoded as RGB: Red = element 1, Green = element 2, Blue = element 3. "
@@ -74,6 +116,9 @@ LOCATE_XRF_ROI_PROMPT = (
     "where (0,0) is top-left and (1,1) is bottom-right. x1 < x2, y1 < y2. "
     "Draw boxes tightly around regions of multi-element overlap. Ignore single-element-only regions."
 )
+
+LOCATE_PROMPTS.update(sparse_xrf=LOCATE_SPARSE_XRF_PROMPT, high_recall=LOCATE_HIGH_RECALL_XRF_PROMPT,
+                      general=LOCATE_SYSTEM_PROMPT)
 
 LOCATE_USER_PROMPT = (
     "Find all distinct features and regions of interest in this image. Return JSON only."
@@ -392,13 +437,17 @@ def encode_image_for_vlm(path, max_dim: int = VLM_MAX_DIM, dilate_ksize: int = 0
                           upscale: bool = False, colormap: bool = False,
                           red_circles: bool = False, circle_color=(255, 0, 0),
                           emoji_marker: "str | None" = None, clahe: bool = True,
-                          car_mosaic: int = 0, car_stretch_pct: float = 95) -> str:
+                          car_mosaic: int = 0, car_stretch_pct: float = 95,
+                          enlarge: int = 0, brightness: float = 1.0) -> str:
     """Load image, optionally preprocess, downsample to max_dim, return base64-PNG string.
 
     emoji_marker ("flower" / "car") stamps emoji instead of circles; ignored if red_circles.
     car_mosaic=N draws one car per N×N px cell with opacity = brightness (no detection); it works on
     the native-size image, so upscale / dilate / markers are skipped.
     clahe=False skips contrast enhancement (grayscale stays min-max scaled only).
+    enlarge=N (N > 1) enlarges N× with nearest-neighbour (pixels stay sharp blocks) and brightness=B
+    multiplies pixel values by B, clipped at 255 — the benchmark's "enhanced" variant (6× / 5×).
+    Both run right after min-max scaling; use them with upscale=False, clahe=False.
     """
     arr = cv2.imread(str(path), cv2.IMREAD_ANYDEPTH | cv2.IMREAD_ANYCOLOR)
     if arr is None:
@@ -411,6 +460,10 @@ def encode_image_for_vlm(path, max_dim: int = VLM_MAX_DIM, dilate_ksize: int = 0
         arr = (arr * 255).astype(np.uint8)
     else:
         arr = np.clip(arr, 0, 255).astype(np.uint8)
+    if enlarge and enlarge > 1 and not car_mosaic:
+        arr = cv2.resize(arr, None, fx=int(enlarge), fy=int(enlarge), interpolation=cv2.INTER_NEAREST)
+    if brightness and brightness != 1.0 and not car_mosaic:
+        arr = np.clip(arr.astype(np.float32) * float(brightness), 0, 255).astype(np.uint8)
     if upscale and not car_mosaic:
         h, w = arr.shape[:2]
         if min(h, w) < 1092:

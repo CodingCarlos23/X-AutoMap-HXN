@@ -6,7 +6,7 @@ Run from the repo root (~/Documents/github/X-AutoMap-HXN).
 1) Make sure the API key is loaded in that terminal (Claude models):
      eval "$(gpg --quiet --batch --yes --decrypt ~/.private_env.gpg)"
 
-2) Full run (OpenCV + StarDist + VLM raw/standard/circle/flower/car/car_standalone
+2) Full run (OpenCV + StarDist + VLM raw/enhanced/standard/circle/flower/car/car_standalone
    + OpenCV + LLM materials + LLM reconciliation):
      pixi run python benchmarks/run_comparison.py benchmarks/configs/compare_default.json
 
@@ -48,3 +48,9 @@ Redo only the VLM step on an existing run:
 Rebuild the report (free):
      pixi run python benchmarks/opencv_vlm_cleanup_report.py benchmarks/runs/<run>
      xdg-open benchmarks/runs/<run>/opencv_vlm_cleanup.html
+
+VLM raw vs enhanced (sample 0)
+------------------------------
+"enhanced" = TIFF → min-max 0–255 → enlarged 6× (nearest-neighbour) → brightness ×5 (clipped), sent as PNG.
+Change the factors with "enhanced_scale" / "enhanced_brightness" in the config's "vlm" block.
+     pixi run python benchmarks/run_comparison.py benchmarks/configs/raw_vs_enhanced.json

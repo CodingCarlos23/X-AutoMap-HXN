@@ -1,5 +1,5 @@
 """
-Detection + phase comparison run — AutoMap (OpenCV, StarDist) vs VLM/LLM (raw / circle / flower / car).
+Detection + phase comparison run — AutoMap (OpenCV, StarDist) vs VLM/LLM (raw / enhanced / circle / flower / car).
 
 Usage:
     pixi run python benchmarks/run_comparison.py benchmarks/configs/compare_default.json
@@ -51,7 +51,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from automap_hxn import vlm_pipeline  # noqa: E402
+from automap_hxn import vlm_pipeline, vlm_zoom_verify  # noqa: E402
 from automap_hxn.utils import normalize_and_dilate, resize_if_needed  # noqa: E402
 from automap_hxn.feature_locator_headless import (  # noqa: E402
     _build_composite, _draw_element_boxes, _draw_zone_boxes, _save_rgb,
@@ -59,7 +59,7 @@ from automap_hxn.feature_locator_headless import (  # noqa: E402
 from report import write_report, write_runs_index  # noqa: E402
 import level3  # noqa: E402
 
-VLM_VARIANTS = ("raw", "standard", "circle", "flower", "car", "car_standalone", "car_standalone_1px")
+VLM_VARIANTS = ("raw", "enhanced", "zoom_verify", "standard", "circle", "flower", "car", "car_standalone", "car_standalone_1px")
 _CAR_N_RE = re.compile(r"^car_standalone_(\d+)px$")  # car_standalone_<N>px: car mosaic with N×N px cells
 
 
@@ -240,6 +240,10 @@ def run_automap(sample: dict, base_cfg: dict, method: str, method_block: dict,
 def encode_variant(path: pathlib.Path, variant: str, elem_idx: int, vcfg: dict) -> str:
     if variant == "raw":  # original normalized image: min-max scaling only
         return vlm_pipeline.encode_image_for_vlm(str(path), normalize=True, upscale=False, clahe=False)
+    if variant == "enhanced":  # min-max 0–255 → enlarge N× (nearest-neighbour) → brightness ×B (clipped)
+        return vlm_pipeline.encode_image_for_vlm(str(path), normalize=True, upscale=False, clahe=False,
+                                                 enlarge=int(vcfg.get("enhanced_scale", 6)),
+                                                 brightness=float(vcfg.get("enhanced_brightness", 5)))
     kw = dict(normalize=vcfg.get("normalize", True), upscale=vcfg.get("upscale", True))
     if variant == "circle":
         # identical to the Feature Locator multi workflow: per-element circle colour
@@ -485,12 +489,25 @@ def run(config: dict, config_path: pathlib.Path, no_vlm: bool = False,
         if provider != "ollama" and not key:
             sys.exit(f"[ERROR] No API key for {provider}. Load it (see RUN_COMMANDS.txt) or use --no-vlm.")
     suffixes = vcfg.get("prompt_suffix", {})
-    prompts = {v: vlm_pipeline.LOCATE_SPARSE_XRF_PROMPT + (" " + suffixes[v] if suffixes.get(v) else "")
-               for v in variants}
+    # detection system prompt: vlm.locate_prompt = "sparse_xrf" (default) | "high_recall" | "general"
+    locate_name = vcfg.get("locate_prompt", "sparse_xrf")
+    if locate_name not in vlm_pipeline.LOCATE_PROMPTS:
+        sys.exit(f"[ERROR] vlm.locate_prompt '{locate_name}' is not one of {sorted(vlm_pipeline.LOCATE_PROMPTS)}")
+    base_prompt = vlm_pipeline.LOCATE_PROMPTS[locate_name]
+    prompts = {v: base_prompt + (" " + suffixes[v] if suffixes.get(v) else "") for v in variants}
+    zcfg = vcfg.get("zoom_verify", {})  # tiles + coordinate ticks + verify call(s); has its own prompts
+    if "zoom_verify" in prompts:
+        prompts["zoom_verify"] = vlm_zoom_verify.PROMPT_FOR_REPORT
 
     up = "upscaled to 1092px + " if vcfg.get("upscale", True) else ""
     vlm_desc = {
         "raw": "original normalized (min-max only, native size)",
+        "enhanced": (f"min-max 0–255 → enlarged {vcfg.get('enhanced_scale', 6)}× (nearest-neighbour) → "
+                     f"brightness ×{vcfg.get('enhanced_brightness', 5):g} (clipped at 255); no CLAHE, no OpenCV detection"),
+        "zoom_verify": (f"{zcfg.get('grid', 2)}×{zcfg.get('grid', 2)} overlapping tiles, each enlarged (nearest-neighbour) "
+                        f"with scan-pixel coordinate ticks, contrast-stretched (gamma {zcfg.get('gamma', 0.5):g}); "
+                        f"per tile one detect call + {zcfg.get('verify_rounds', 1)} verify call(s) with the boxes drawn "
+                        "on the tile; tile boxes merged. Image shown here: the whole stretched scan"),
         "standard": f"min-max + {up}CLAHE contrast (GUI Feature Locator default)",
         "circle": f"min-max + {up}particles (Otsu) drawn as per-element coloured circles on white",
         "flower": f"min-max + {up}particles (Otsu) drawn as flower emoji on white",
@@ -575,11 +592,24 @@ def run(config: dict, config_path: pathlib.Path, no_vlm: bool = False,
                 (s_dir / f"vlm_{v}" / "images").mkdir(parents=True, exist_ok=True)
 
             def _job(i, e, v):
-                b64 = encode_variant(sample["tiffs"][e], v, i, vcfg)
                 inp = s_dir / f"vlm_{v}" / "images" / f"{e}_model_input.png"
-                inp.write_bytes(base64.b64decode(b64))
                 meta = {}
                 t0 = time.time()
+                if v == "zoom_verify":  # multi-call workflow: tiles with coordinate ticks, detect + verify
+                    tdir = s_dir / f"vlm_{v}" / "images" / "tiles"
+                    tdir.mkdir(parents=True, exist_ok=True)
+                    try:
+                        f, b64 = vlm_zoom_verify.locate(
+                            sample["tiffs"][e], model, provider, key or "", anthropic_url=a_url, openai_url=o_url,
+                            grid=int(zcfg.get("grid", 2)), overlap=int(zcfg.get("overlap", 10)),
+                            verify_rounds=int(zcfg.get("verify_rounds", 1)), gamma=float(zcfg.get("gamma", 0.5)),
+                            meta=meta, save_dir=tdir, name=e)
+                    finally:
+                        meta["_dt"] = time.time() - t0
+                    inp.write_bytes(base64.b64decode(b64))
+                    return f, meta, inp
+                b64 = encode_variant(sample["tiffs"][e], v, i, vcfg)
+                inp.write_bytes(base64.b64decode(b64))
                 try:
                     f = vlm_pipeline.query_vlm_features(b64, prompts[v], model, provider, key or "",
                                                         anthropic_url=a_url, openai_url=o_url, meta=meta)
@@ -812,6 +842,7 @@ def run(config: dict, config_path: pathlib.Path, no_vlm: bool = False,
         "llm_methods": llm_methods,
         "phase_methods": phase_methods,
         "model_input": model_input_desc,
+        "locate_user_prompt": vlm_pipeline.LOCATE_USER_PROMPT,
         "vlm_variants": [f"vlm:{v}" for v in variants],
         "vlm_model": model if (variants or llm_methods) else None,
         "prompts": prompts,

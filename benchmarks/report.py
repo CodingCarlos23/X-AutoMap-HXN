@@ -825,11 +825,22 @@ def write_report(results: dict, out: pathlib.Path):
                                   for m, regs in sd["phase"]["regions"].items()}}
                  for s_, sd in samples.items()}
 
-    prompts = "".join(f"<h3>{e(_label('vlm:' + v))}</h3><pre>{e(p)}</pre>"
-                      for v, p in results.get("prompts", {}).items())
     ramp_legend = "".join(f'<span style="background:{c}"></span>' for c in _RAMP)
     model = results.get("vlm_model") or "none (--no-vlm)"
     mi = results.get("model_input", {})
+    # one card per VLM method: model, what the prompt was used for, the image it went with, the prompt text
+    user_msg = results.get("locate_user_prompt") or ("Find all distinct features and regions of interest in this "
+                                                     "image. Return JSON only.")
+
+    def _prompt_card(v, p):
+        multi = "--- user message" in p  # multi-call workflows (zoom_verify) carry their user messages in the text
+        return (f'<details open style="margin:.6rem 0"><summary><b>{e(_label("vlm:" + v))}</b> · model {e(model)}</summary>'
+                f'<p class="note"><b>Used for:</b> detection — finding and boxing the particles in each element image'
+                f'{" (detect call, then a verify call on the same tile with the boxes drawn on it)" if multi else " (one call per image)"}.'
+                f'<br><b>Image sent with it:</b> {e(mi.get("vlm:" + v, "?"))}'
+                + ("" if multi else f'<br><b>User message:</b> {e(user_msg)}')
+                + f'</p><pre style="white-space:pre-wrap">{e(p)}</pre></details>')
+    prompts = "".join(_prompt_card(v, p) for v, p in results.get("prompts", {}).items())
     model_input_table = ('<details><summary>What each method was given (model input)</summary>'
                          '<div class="scroll"><table class="phase" style="margin-top:.5rem"><tr><th>Method</th>'
                          '<th>Model input</th></tr>'
@@ -854,10 +865,15 @@ def write_report(results: dict, out: pathlib.Path):
 <h1>AutoMap (OpenCV, StarDist) vs VLM / LLM</h1>
 <div class="meta">Run {e(results['run'])} · {e(results['created'])} · VLM/LLM model: {e(model)} ·
 AutoMap config: {e(pathlib.Path(results.get('automap_config', '')).name)}</div></header>
-<nav><a href="#counts">Detections</a><a href="#agreement">Box agreement</a><a href="#images">Detection viewer</a>
-<a href="#phase">Phase / material</a><a href="#reconcile">Level 3 agreement</a><a href="#calls">API calls &amp; cost</a><a href="#prompts">Prompts</a><a href="#timing">Timing</a></nav>
+<nav><a href="#prompts">Prompts &amp; model</a><a href="#counts">Detections</a><a href="#agreement">Box agreement</a><a href="#images">Detection viewer</a>
+<a href="#phase">Phase / material</a><a href="#reconcile">Level 3 agreement</a><a href="#calls">API calls &amp; cost</a><a href="#timing">Timing</a></nav>
 <main>
 {_cleanup_banner(results)}
+<section id="prompts"><h2>Detection prompts and model</h2>
+<p class="note">VLM/LLM model for this run: <b>{e(model)}</b>. One entry per VLM method: what the prompt was used for,
+the image that was sent with it, and the system prompt text. Click a method name to collapse it.</p>
+{prompts or '<p class="note">VLM was not run.</p>'}</section>
+
 <section id="counts"><h2>Level 1 · Detections per element</h2>
 <p class="note">AutoMap counts come from <code>MASTER_raw_detections.json</code>; VLM counts from each variant's
 <code>_multi_features.json</code>. Hover an <i>error</i> cell for the message.
@@ -939,9 +955,6 @@ There is no model-input view here: these are all-element composites, not a per-m
 <section id="reconcile">{_level3_section(results) if _has_level3(results) else _old_level3(results)}</section>
 
 
-
-<section id="prompts"><h2>Prompts</h2><p class="note">System prompt sent with each VLM variant.</p>
-{prompts or '<p class="note">VLM was not run.</p>'}</section>
 
 <section id="calls"><h2>API calls &amp; cost</h2>
 {_calls_section(results)}</section>

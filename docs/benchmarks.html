@@ -380,7 +380,7 @@ xdg-open benchmarks/runs/&lt;timestamp&gt;_test_samples/index.html</pre>
     <p>Model sweep <code>benchmarks/runs/20261125_173755_car5px_model_sweep</code>: the same <code>vlm:car_standalone</code> (5 px cells) method
     on sample <code>automap_0</code>, 15 calls per model (14 element images + 1 material call); only the model changes. OpenCV found 276 boxes on
     the same sample. Agreement is not accuracy: there is no hand-labeled ground truth yet. Cost = logged tokens × list price per 1M tokens
-    (Claude: Opus 5.5 $4/$20, Fable 5.2 $8/$40, Sonnet 5.5 $2/$10, Sonnet 4.6 $3/$15; OpenAI: gpt-6-sol and gpt-6.1-sol $2/$10, gpt-5.5 $5/$30,
+    (Claude: Opus 5.5 $4/$20, Fable 5.2 $8/$40, Sonnet 5.5 $2/$10, Sonnet 4.6 $3/$15; OpenAI: gpt-6-sol, gpt-6.1-sol and gpt-6.2-sol $2/$10, gpt-5.5 $5/$30,
     gpt-6-astra $10/$50). Gateway billing may differ.</p>
     <table class="file-table">
       <thead><tr><th>Model</th><th>Boxes</th><th>Material regions</th><th>Cost</th><th>Run time</th><th>Per image call</th><th>Verdict</th></tr></thead>
@@ -389,7 +389,7 @@ xdg-open benchmarks/runs/&lt;timestamp&gt;_test_samples/index.html</pre>
         <tr><td><code>claude-sonnet-5-5</code> ✔ chosen</td><td>228</td><td>20</td><td>$0.29</td><td>99 s</td><td>7 s</td><td>Good: cheapest and fastest; fewest boxes, may miss some particles</td></tr>
         <tr><td><code>claude-fable-5-2</code></td><td>315</td><td>34</td><td>$1.93</td><td>201 s</td><td>20 s</td><td>Good but expensive: close to Opus (F1 0.83) at ~3× the cost</td></tr>
         <tr><td><code>claude-sonnet-4-6</code></td><td>359</td><td>33</td><td>$0.70</td><td>243 s</td><td>23 s</td><td>OK but outdated: lowest agreement with the newer Claude models</td></tr>
-        <tr><td><code>gpt-6-sol</code></td><td>365</td><td>34</td><td>$0.84</td><td>229 s</td><td>35 s</td><td>Best GPT: closest to OpenCV (F1 0.51), but 3–5× slower than Claude</td></tr>
+        <tr><td><code>gpt-6-sol</code> ◆ good GPT alternative</td><td>365</td><td>34</td><td>$0.84</td><td>229 s</td><td>35 s</td><td>Best GPT: closest to OpenCV (F1 0.51), but 3–5× slower than Claude</td></tr>
         <tr><td><code>gpt-6.1-sol</code></td><td>451</td><td>92</td><td>$0.77</td><td>520 s</td><td>78 s</td><td>Bad: ~3× the regions of other models (splits particles), slow</td></tr>
         <tr><td><code>gpt-5.5</code></td><td>325</td><td>25</td><td>$3.49</td><td>413 s</td><td>75 s</td><td>Bad: most expensive, slow, no quality gain</td></tr>
         <tr><td><code>gpt-6-astra</code></td><td>447</td><td>&mdash;</td><td>$3.46</td><td>597 s</td><td>86 s</td><td>Bad: material call timed out (HTTP 504); slowest, expensive</td></tr>
@@ -401,7 +401,28 @@ xdg-open benchmarks/runs/&lt;timestamp&gt;_test_samples/index.html</pre>
     <p><b>Decision.</b> Opus 5.5 is the best, but <b>Claude Sonnet 5.5 is the chosen model for now</b>. It is the cheapest ($0.29, under half of Opus)
     and the fastest (7 s per image), and its results stay close to the stronger Claude models (F1 0.72–0.78). <b>GPT models are not used for now:</b>
     they cost more for the same task and gave weaker results (slower, less consistent, over-split particles, and a gateway timeout). Revisit when
-    hand-labeled ground truth exists, which can show whether Sonnet 5.5's lower box count means misses or less noise.</p>
+    hand-labeled ground truth exists, which can show whether Sonnet 5.5's lower box count means misses or less noise.
+    <b>Good GPT alternatives</b>, if a GPT model is needed: <b>gpt-6-sol</b> and <b>gpt-6.2-sol</b> (see the raw + car sweep below).</p>
+
+    <h3 style="margin-top:1.4rem">Raw + car sweep (2026-11-30)</h3>
+    <p>Sweep <code>benchmarks/runs/20261130_131601_raw_car5px_model_sweep</code>: 3 Claude + 3 GPT models on <code>automap_0</code>, each on
+    <code>vlm:raw</code> (plain normalized scan, 150 px) and <code>vlm:car_standalone</code> (5 px car mosaic), same prompts for every model.
+    Agreement F1 is against Claude Opus 5.5 at IoU ≥ 0.25 (agreement, not accuracy). OpenCV: 276 boxes.</p>
+    <table class="file-table">
+      <thead><tr><th>Model</th><th>Raw boxes / regions</th><th>Car boxes / regions</th><th>Raw F1 vs OpenCV</th><th>Car F1 vs Opus</th>
+        <th>Time / image (raw / car)</th><th>Total cost</th><th>Verdict</th></tr></thead>
+      <tbody>
+        <tr><td><code>claude-opus-5-5</code> ★ best</td><td>160 / 35</td><td>259 / 29</td><td>0.19</td><td>baseline</td><td>6 s / 9 s</td><td>$1.16</td><td>Good on both methods; most consistent run to run (0.93)</td></tr>
+        <tr><td><code>claude-sonnet-5-5</code> ✔ chosen</td><td>97 / 19</td><td>219 / 14</td><td>0.23</td><td>0.76</td><td>3 s / 7 s</td><td>$0.43</td><td>Cheapest and fastest; weak on raw, merges nearby particles in car mode</td></tr>
+        <tr><td><code>claude-sonnet-4-6</code></td><td>259 / 26</td><td>350 / 25</td><td>0.14</td><td>0.65</td><td>16 s / 22 s</td><td>$1.11</td><td>Fails on raw (boxes empty background); tight boxes on clear particles in car mode but boxes noise on weak elements</td></tr>
+        <tr><td><code>gpt-6-sol</code> ◆ good GPT alternative</td><td>162 / 27</td><td>368 / 27</td><td><b>0.41</b></td><td>0.64</td><td>10 s / 40 s</td><td>$1.08</td><td>Best model of all on raw: tight boxes on real particles; slow in car mode</td></tr>
+        <tr><td><code>gpt-6.2-sol</code> ◆ good GPT alternative</td><td>425 / 94</td><td>429 / 70</td><td>0.19</td><td>0.63</td><td>12 s / 19 s</td><td>$0.99</td><td>Fastest and cheapest GPT, tight boxes on clear particles, no failures; over-detects on weak elements (Mn, Cr, Fe)</td></tr>
+        <tr><td><code>gpt-6.1-sol</code></td><td>488 / &mdash;</td><td>462 / 84</td><td>0.33</td><td>0.60</td><td>46 s / 72 s</td><td>≥ $1.07</td><td>Bad: slowest, most boxes, raw material call timed out (HTTP 504)</td></tr>
+      </tbody>
+    </table>
+    <p style="margin-top:1rem"><b>GPT alternatives.</b> <b>gpt-6-sol</b> is the pick for raw detection: it beat every model there, Claude
+    included. <b>gpt-6.2-sol</b> is the fast, cheap GPT option: about 2× faster than gpt-6-sol in car mode, but it boxes noise on weak
+    elements, so its results need filtering. Claude stays the default for car mode (Opus 5.5 best, Sonnet 5.5 chosen).</p>
     <p><b>Outside sources.</b> No published benchmark covers XRF images, and none compares Claude and GPT directly on boxing particles in
     microscopy. On general 2026 object-detection benchmarks GPT-6 Astra has a small edge (first on Roboflow RF100-VL; tied with Claude Opus 5.5
     on FindIt), while microscopy studies found GPT-5 boxes imprecise and some Claude Fable models refused whole scientific datasets. Our own
