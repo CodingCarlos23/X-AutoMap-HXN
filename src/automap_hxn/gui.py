@@ -47,7 +47,7 @@ from .blobs.processing import find_union_blobs
 
 from .json_maker import JSONMakerWidget
 from .coarse_scan_widget import CoarseScanWidget
-from .llm_json_maker import LLMJsonMakerWidget
+from .ai_analysis import LLMJsonMakerWidget
 from .live_scan_viewer import LiveScanViewerWidget
 
 
@@ -250,7 +250,7 @@ class MainWindow(QWidget):
         _header_row.addWidget(_title_lbl)
         self.outer_layout.addLayout(_header_row)
 
-        self.tab_widget.addTab(self.automap_tab, "AutoMap")
+        self.tab_widget.addTab(self.automap_tab, "Detect")
         self.setup_widget = self._create_setup_screen()
         self.outer_layout.addWidget(self.setup_widget)
 
@@ -265,8 +265,8 @@ class MainWindow(QWidget):
 
         self.coarse_scan_tab.scan_started.connect(self._on_area_scan_started)
 
-        self.llm_json_maker_tab = LLMJsonMakerWidget()
-        self.tab_widget.addTab(self.llm_json_maker_tab, "LLM JSON Maker")
+        self.ai_analysis_tab = LLMJsonMakerWidget()
+        self.tab_widget.addTab(self.ai_analysis_tab, "AI Analysis")
 
 
     def _on_area_scan_started(self, json_path: str):

@@ -1,7 +1,7 @@
 """
 vlm_pipeline.py — shared VLM/LLM logic, no Qt dependencies.
 
-Imported by both llm_json_maker.py (GUI) and feature_locator_headless.py (CLI).
+Imported by both ai_analysis.py (GUI) and feature_locator_headless.py (CLI).
 A change here propagates to both. No module-level mutable state.
 """
 
@@ -20,7 +20,7 @@ ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_API_VERSION = "2023-06-01"
 OPENAI_API_URL = "https://api.openai.com/v1/chat/completions"
 OLLAMA_URL = "http://localhost:11434/api/chat"
-VLM_MAX_DIM = 1024  # matches _VLM_MAX_DIM in llm_json_maker.py
+VLM_MAX_DIM = 1024  # matches _VLM_MAX_DIM in ai_analysis.py
 # ~80–100 tokens per box → 8k allows roughly 80–100 features before the reply is cut off
 LOCATE_MAX_TOKENS = 8192
 
