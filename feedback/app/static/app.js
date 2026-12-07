@@ -24,6 +24,7 @@ const S = {
   elementsOn: new Set(),
   nextMiss: 1,
   draft: null,             // circle being drawn
+  drag: null,              // circle being moved: { id, origCx, origCy, startX, startY }
 };
 
 /* ───────────────────────── API (server stubs) ───────────────────────── */
@@ -114,7 +115,8 @@ function renderOverlay() {
                                       height: b.y2 - b.y1 + 2 * pad, class: `ring ${v}` }));
   }
   for (const m of S.missed)
-    svg.append(svgEl('circle', { cx: m.cx, cy: m.cy, r: m.r, 'data-id': m.id, class: `miss ${S.sel === m.id ? 'sel' : ''}` }));
+    svg.append(svgEl('circle', { cx: m.cx, cy: m.cy, r: m.r, 'data-id': m.id,
+      class: `miss ${S.sel === m.id ? 'sel' : ''} ${S.drag && S.drag.id === m.id ? 'dragging' : ''}` }));
   if (S.draft) svg.append(svgEl('circle', { cx: S.draft.cx, cy: S.draft.cy, r: S.draft.r, class: 'draft' }));
 }
 
@@ -209,8 +211,8 @@ function renderControls() {
     b.setAttribute('aria-pressed', S[b.parentNode.dataset.ctl] === b.dataset.v));
   $('tab-review').classList.toggle('mode-missed', S.mode === 'missed');
   $('mode-hint').innerHTML = S.mode === 'missed'
-    ? 'Circle mode: press and drag on a particle the VLM did not box. <kbd>Esc</kbd> or <kbd>S</kbd> to go back.'
-    : 'Select mode: click a box. <kbd>G</kbd> good (jumps to next) · <kbd>B</kbd> bad (pick a reason) · <kbd>N</kbd>/<kbd>P</kbd> next / previous · <kbd>?</kbd> all shortcuts.';
+    ? 'Circle mode: drag on a particle the VLM missed to place a circle. Drag an existing circle to move it. <kbd>Esc</kbd> or <kbd>S</kbd> to go back.'
+    : 'Select mode: click a box. Drag a placed circle to move it. <kbd>G</kbd> good · <kbd>B</kbd> bad · <kbd>N</kbd>/<kbd>P</kbd> next / previous · <kbd>?</kbd> shortcuts.';
   $('zoom-label').textContent = S.zoom ? `${ZOOMS[S.zoom]}×` : 'Fit';
 }
 
@@ -315,13 +317,30 @@ function bind() {
     return { x: (ev.clientX - r.left) / r.width, y: (ev.clientY - r.top) / r.height }; };
   svg.addEventListener('pointerdown', ev => {
     const hit = ev.target.closest('[data-id]');
-    if (S.mode === 'select' || (hit && hit.classList.contains('miss'))) {
+    // clicking or dragging a placed circle — select it and start move
+    if (hit && hit.classList.contains('miss')) {
+      const p = pt(ev), m = missById(hit.dataset.id);
+      select(hit.dataset.id);
+      S.drag = { id: hit.dataset.id, origCx: m.cx, origCy: m.cy, startX: p.x, startY: p.y };
+      svg.setPointerCapture(ev.pointerId);
+      return;
+    }
+    if (S.mode === 'select') {
       if (hit) select(hit.dataset.id); else { S.sel = null; renderAll(); }
       return;
     }
+    // missed mode on empty space — draw new circle
     const p = pt(ev); S.draft = { cx: p.x, cy: p.y, r: 0 }; svg.setPointerCapture(ev.pointerId); renderOverlay();
   });
   svg.addEventListener('pointermove', ev => {
+    if (S.drag) {
+      const p = pt(ev), m = missById(S.drag.id);
+      if (m) {
+        m.cx = Math.max(m.r, Math.min(1 - m.r, S.drag.origCx + (p.x - S.drag.startX)));
+        m.cy = Math.max(m.r, Math.min(1 - m.r, S.drag.origCy + (p.y - S.drag.startY)));
+      }
+      renderOverlay(); renderDetail(); return;
+    }
     if (S.draft) { const p = pt(ev); S.draft.r = Math.hypot(p.x - S.draft.cx, p.y - S.draft.cy); renderOverlay(); return; }
     const hit = ev.target.closest('[data-id]'), tip = $('tip');
     if (!hit) { tip.hidden = true; return; }
@@ -332,6 +351,7 @@ function bind() {
   });
   svg.addEventListener('pointerleave', () => { $('tip').hidden = true; });
   svg.addEventListener('pointerup', () => {
+    if (S.drag) { S.drag = null; renderAll(); return; }
     if (!S.draft) return;
     const d = S.draft; S.draft = null;
     if (d.r < 0.008) { renderOverlay(); toast('Drag a little further to draw a circle.'); return; }

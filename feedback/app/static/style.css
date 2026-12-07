@@ -78,7 +78,8 @@ button.primary:hover { background: var(--blue-70); }
 #overlay .ring { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; pointer-events: none; }
 #overlay .ring.good { stroke: #43d16a; } #overlay .ring.bad { stroke: #ff5252; }
 #overlay .miss { fill: rgba(255,140,0,.12); stroke: #ff9a1f; stroke-width: 2.5; stroke-dasharray: 6 3;
-                 vector-effect: non-scaling-stroke; cursor: pointer; }
+                 vector-effect: non-scaling-stroke; cursor: move; }
+#overlay .miss.dragging { opacity: .75; }
 #overlay .miss.sel { stroke-width: 4; }
 #overlay .draft { fill: rgba(255,140,0,.18); stroke: #ffb347; stroke-width: 2; vector-effect: non-scaling-stroke; pointer-events: none; }
 #overlay.hide-boxes .box, #overlay.hide-boxes .ring { display: none; }
