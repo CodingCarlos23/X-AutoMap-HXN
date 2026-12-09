@@ -30,3 +30,5 @@ feedback = "python feedback/app/server.py"
 [pypi-dependencies]
 automap_hxn = { path = ".", editable = true }
 ultralytics = ">=8.4,<9"
+anthropic = ">=0.122.0,<1"   # pin to official 0.x series; pixi index has an incompatible 2.x fork
+tifffile = ">=2024.0"

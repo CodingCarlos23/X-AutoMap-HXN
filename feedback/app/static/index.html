@@ -15,28 +15,37 @@
     <span>HXN AutoMap · review VLM boxes, teach the next run</span>
   </div>
   <div class="source">
-    <label>Run <select id="sel-run" disabled><option>Demo data</option></select></label>
-    <label>Sample <select id="sel-sample" disabled><option>demo_0</option></select></label>
-    <label>Method <select id="sel-method" disabled><option>vlm:car_standalone</option></select></label>
-    <span class="badge" id="data-badge" title="Loading real runs is not built yet — the page shows built-in demo data">demo data</span>
+    <input type="file" id="folder-input" webkitdirectory multiple style="display:none">
+    <button id="btn-open-folder" onclick="document.getElementById('folder-input').click()">Open folder…</button>
+    <label id="lbl-element" hidden>Element
+      <select id="sel-element"><option value="">—</option></select>
+    </label>
+    <span class="badge" id="data-badge" title="Open a sample folder to begin">no folder</span>
   </div>
   <nav class="tabs" role="tablist">
-    <button role="tab" data-tab="review" aria-selected="true">Review</button>
+    <button role="tab" data-tab="run" aria-selected="true">Run</button>
+    <button role="tab" data-tab="review">Review</button>
     <button role="tab" data-tab="memory">Memory</button>
     <button role="tab" data-tab="evaluate">Evaluate</button>
   </nav>
 </header>
 
 <!-- ───────────────────────────── Review ───────────────────────────── -->
-<main id="tab-review" class="tab review">
+<main id="tab-review" class="tab review" hidden>
   <section class="viewer">
     <div class="toolbar">
       <span class="seg" data-ctl="mode" role="group" aria-label="Mode">
-        <button data-v="select" title="Click boxes to review them (S)">Select <kbd>S</kbd></button>
-        <button data-v="missed" title="Drag on the image to circle a particle the VLM missed (M)">Circle missed <kbd>M</kbd></button>
+        <button data-v="select" title="Click boxes or circles (S)">Select <kbd>S</kbd></button>
+        <button data-v="good"   title="Draw a circle around a confirmed real particle (G)">Good <kbd>G</kbd></button>
+        <button data-v="bad"    title="Draw a circle around a false positive / noise (B)">Bad <kbd>B</kbd></button>
+        <button data-v="missed" title="Circle a particle the detection missed (M)">Missed <kbd>M</kbd></button>
       </span>
       <span class="seg" data-ctl="boxes" role="group" aria-label="Boxes">
         <button data-v="on">Boxes on</button><button data-v="off">Boxes off</button>
+      </span>
+      <span class="seg" id="view-toggle" role="group" aria-label="Image view">
+        <button data-imgview="original" aria-pressed="true" title="Show normalized TIFF">Original</button>
+        <button data-imgview="vlm" aria-pressed="false" title="Show image as sent to VLM (6× scale, 5× brightness)">VLM Input</button>
       </span>
       <span class="seg" data-ctl="zoom" role="group" aria-label="Zoom">
         <button data-act="zoom-out" title="Zoom out (−)">−</button>
@@ -59,6 +68,23 @@
       <h3>Progress</h3>
       <div class="bar"><i id="progress-fill"></i></div>
       <div class="stats" id="stats"></div>
+    </div>
+
+    <div class="card" id="score-card">
+      <h3>Live Score</h3>
+      <div id="score-hint" class="mut">Run VLM first, then draw ground truth circles.</div>
+      <div class="stats" id="score-stats" hidden></div>
+      <table class="tbl" id="score-table" hidden>
+        <thead><tr><th>Metric</th><th>Value</th></tr></thead>
+        <tbody>
+          <tr><td>Precision</td><td id="sc-precision">—</td></tr>
+          <tr><td>Recall</td><td id="sc-recall">—</td></tr>
+          <tr><td>F1</td><td id="sc-f1">—</td></tr>
+        </tbody>
+      </table>
+      <div class="row" id="export-row" hidden>
+        <button data-act="export-comparison">Export PNG</button>
+      </div>
     </div>
 
     <div class="card" id="detail-card">
@@ -100,15 +126,62 @@
   </aside>
 </main>
 
-<!-- ───────────────────────────── Memory ───────────────────────────── -->
-<main id="tab-memory" class="tab two" hidden>
+<!-- ───────────────────────────── Run ───────────────────────────── -->
+<main id="tab-run" class="tab run-tab">
   <section class="card">
-    <h3>lessons.md <span class="mut" id="lessons-version">— no version yet</span></h3>
-    <p class="mut">Short rules distilled from every review. They are added to the prompt of the next "with memory" run.</p>
-    <pre class="lessons" id="lessons">No lessons yet. Review a sample, save it, then click “Distill lessons”.</pre>
+    <h3>VLM Detection</h3>
+    <p class="mut">Runs Claude Sonnet 5.5 on the loaded element TIFF using the 5-pass BNL workflow (overview + TL/TR/BL/BR quadrants).</p>
+    <div class="kv" id="run-info">
+      <span>Model</span><span>claude-sonnet-5-5</span>
+      <span>Workflow</span><span>5-pass: overview + TL / TR / BL / BR quadrants</span>
+      <span>Preprocessing</span><span>6× scale · 5× brightness · NMS dedup IoU 0.5</span>
+      <span>Loaded</span><span id="run-loaded-label" class="mut">— open a folder and select an element first</span>
+    </div>
     <div class="row">
-      <button class="primary" data-act="distill">Distill lessons</button>
-      <button data-act="lessons-reload">Reload</button>
+      <button class="primary" id="btn-run-vlm" data-act="run-vlm">Run VLM</button>
+      <span id="run-status" class="mut"></span>
+    </div>
+    <div id="run-progress" hidden style="margin-top:10px">
+      <div class="bar"><i id="run-progress-fill" style="width:0%"></i></div>
+      <p class="mut" id="run-progress-label" style="margin:4px 0 0;font-size:12.5px">Starting…</p>
+    </div>
+  </section>
+
+  <div style="display:flex;flex-direction:column;gap:14px">
+    <section class="card">
+      <h3>Prompts used</h3>
+      <details><summary>Pass 1 — Overview prompt</summary><pre class="prompt-text" id="prompt-overview-text">loading…</pre></details>
+      <details style="margin-top:8px"><summary>Passes 2–5 — Quadrant prompt</summary><pre class="prompt-text" id="prompt-quadrant-text">loading…</pre></details>
+    </section>
+    <section class="card">
+      <h3>Run history <span class="mut" id="run-history-label"></span></h3>
+      <ul class="marks" id="run-history"><li class="mut">No runs yet for this element.</li></ul>
+    </section>
+  </div>
+</main>
+
+<!-- ───────────────────────────── Memory ───────────────────────────── -->
+<main id=”tab-memory” class=”tab two” hidden>
+  <section class=”card”>
+    <h3>Annotations</h3>
+    <p class=”mut”>Saved ground-truth circles for the current element. Reset deletes them so you can start fresh.</p>
+    <div class=”kv” id=”ann-status”>
+      <span>Folder</span><span id=”ann-folder” class=”mut”>—</span>
+      <span>Element</span><span id=”ann-element” class=”mut”>—</span>
+      <span>Circles saved</span><span id=”ann-count” class=”mut”>—</span>
+    </div>
+    <div class=”row”>
+      <button class=”primary” data-act=”save”>Save annotations</button>
+      <button data-act=”reset-annotations” class=”warn-btn”>Reset annotations</button>
+    </div>
+  </section>
+  <section class=”card”>
+    <h3>lessons.md <span class=”mut” id=”lessons-version”>— no version yet</span></h3>
+    <p class=”mut”>Short rules distilled from every review. They are added to the prompt of the next “with memory” run.</p>
+    <pre class=”lessons” id=”lessons”>No lessons yet. Review a sample, save it, then click “Distill lessons”.</pre>
+    <div class=”row”>
+      <button class=”primary” data-act=”distill”>Distill lessons</button>
+      <button data-act=”lessons-reload”>Reload</button>
     </div>
   </section>
   <section class="card">

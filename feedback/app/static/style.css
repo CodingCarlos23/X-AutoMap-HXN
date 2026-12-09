@@ -27,6 +27,8 @@ button kbd { background: transparent; }
 .source label { display: flex; gap: 6px; align-items: center; opacity: .95; }
 .source select { font: inherit; padding: 3px 6px; border-radius: 4px; border: 0; max-width: 220px; }
 .badge { background: #ffbe2e; color: #3b2a00; font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 10px; }
+.badge.live { background: #2e7d32; color: #fff; }
+.badge.warn { background: #b71c1c; color: #fff; }
 .tabs { margin-left: auto; display: flex; gap: 4px; }
 .tabs button { font: inherit; color: #fff; background: transparent; border: 1px solid rgba(255,255,255,.35);
                padding: 5px 14px; border-radius: 4px; cursor: pointer; }
@@ -49,6 +51,8 @@ button { font: inherit; cursor: pointer; }
 button:hover { border-color: var(--blue-60); }
 button.primary { background: var(--blue-60); border-color: var(--blue-60); color: #fff; font-weight: 600; }
 button.primary:hover { background: var(--blue-70); }
+button.warn-btn { border-color: var(--bad); color: var(--bad); }
+button.warn-btn:hover { background: var(--bad-bg); }
 .seg { display: inline-flex; border: 1px solid var(--gray-30); border-radius: 4px; overflow: hidden; }
 .seg button { border: 0 !important; border-radius: 0 !important; font-size: 12.5px; }
 .seg button + button { border-left: 1px solid var(--gray-30) !important; }
@@ -69,14 +73,18 @@ button.primary:hover { background: var(--blue-70); }
 .stage { position: relative; line-height: 0; }
 .stage img { width: 100%; height: 100%; image-rendering: pixelated; user-select: none; -webkit-user-drag: none; }
 #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
-.review.mode-missed #overlay { cursor: crosshair; }
+.review.mode-circle #overlay { cursor: crosshair; }
 #overlay .box { fill: transparent; stroke-width: 2; vector-effect: non-scaling-stroke; cursor: pointer; }
 #overlay .box:hover { stroke-width: 3.5; fill: rgba(255,255,255,.08); }
 #overlay .box.good { stroke-dasharray: none; }
 #overlay .box.bad { stroke-dasharray: 5 4; opacity: .8; }
-#overlay .box.sel { stroke-width: 4; filter: drop-shadow(0 0 3px #fff); }
+#overlay .box.sel { stroke-width: 4.5; }
 #overlay .ring { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; pointer-events: none; }
 #overlay .ring.good { stroke: #43d16a; } #overlay .ring.bad { stroke: #ff5252; }
+#overlay .miss.good { fill: rgba(46,125,50,.12); stroke: #43d16a; }
+#overlay .miss.bad  { fill: rgba(183,28,28,.12); stroke: #ff5252; }
+#overlay .draft.good { fill: rgba(46,125,50,.18); stroke: #43d16a; }
+#overlay .draft.bad  { fill: rgba(183,28,28,.18); stroke: #ff5252; }
 #overlay .miss { fill: rgba(255,140,0,.12); stroke: #ff9a1f; stroke-width: 2.5; stroke-dasharray: 6 3;
                  vector-effect: non-scaling-stroke; cursor: move; }
 #overlay .miss.dragging { opacity: .75; }
@@ -116,6 +124,19 @@ textarea { width: 100%; font: inherit; font-size: 13px; padding: 6px 8px; border
 .marks .el { width: 9px; height: 9px; border-radius: 2px; flex: none; }
 .marks .note { color: var(--gray-60); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ── VLM box scoring states ── */
+#overlay .box.tp { stroke-dasharray: none; stroke-width: 2.5; }
+#overlay .box.fp { stroke-dasharray: 5 3; }
+/* no opacity change for unscored — keeps image brightness constant */
+
+/* ── Run tab ── */
+.run-tab { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.3fr); gap: 14px; align-items: start; }
+@media (max-width: 1000px) { .run-tab { grid-template-columns: 1fr; } }
+details summary { cursor: pointer; color: var(--blue-60); font-size: 13px; padding: 2px 0; }
+.prompt-text { font-size: 11.5px; white-space: pre-wrap; background: var(--gray-5); padding: 10px 12px;
+               border-radius: 4px; max-height: 220px; overflow-y: auto; margin: 8px 0 0;
+               border: 1px solid var(--border); }
 
 /* ── memory / evaluate ── */
 .lessons { background: var(--gray-5); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; min-height: 220px;

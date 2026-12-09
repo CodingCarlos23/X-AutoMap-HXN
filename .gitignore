@@ -207,3 +207,6 @@ feedback/sessions/
 feedback/evaluations/
 feedback/memory/*
 !feedback/memory/lessons.md
+feedback/annotations/
+feedback/cache/
+feedback/vlm_runs/

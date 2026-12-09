@@ -8,23 +8,33 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const ELEMENT_COLORS = { Fe: '#ff5a4d', Ca: '#46d96b', S: '#4da3ff', Ti: '#ffd84d', K: '#d36bff', Si: '#4de3e3' };
+const ELEMENT_COLORS = {
+  Fe: '#ff5a4d', Ca: '#46d96b', S: '#4da3ff', Ti: '#ffd84d', K: '#d36bff', Si: '#4de3e3',
+  Al: '#ff9040', Ba: '#b8e840', Cl: '#ff40b8', Cr: '#40e8b8', Mg: '#ffa0c8',
+  Mn: '#c040ff', Ni: '#40b0ff', P: '#e8c040', Zn: '#d44080', Cu: '#40d4a0',
+};
 const BAD_REASONS = ['noise / nothing there', 'two particles merged', 'too big', 'too small', 'misplaced', 'duplicate'];
 const ZOOMS = [1, 1.5, 2, 3, 4];
+const CONF_COLORS = { high: '#00dc3c', medium: '#ffd200', low: '#ff64a0' };
 
 const S = {
   data: null,              // {sample, method, model, shape:[h,w], image, elements:[], boxes:[{id, element, x1,y1,x2,y2}]}
   marks: {},               // box id → {verdict:'good'|'bad', reasons:[], comment}
-  missed: [],              // [{id:'M1', cx, cy, r, comment}]
-  sel: null,               // selected box id or missed id
-  mode: 'select',          // 'select' | 'missed'
+  missed: [],              // [{id:'M1', cx, cy, r, comment}]  particle VLM missed
+  goodCircles: [],         // [{id:'G1', cx, cy, r, comment}]  confirmed real particle
+  badCircles: [],          // [{id:'B1', cx, cy, r, comment}]  false positive / noise
+  sel: null,               // selected box id or circle id
+  mode: 'select',          // 'select' | 'good' | 'bad' | 'missed'
   boxes: 'on',
   list: 'all',
   zoom: 0,                 // index into ZOOMS; 0 = fit
   elementsOn: new Set(),
   nextMiss: 1,
+  nextGood: 1,
+  nextBad: 1,
   draft: null,             // circle being drawn
   drag: null,              // circle being moved: { id, origCx, origCy, startX, startY }
+  vlmRun: null,            // {timestamp, model, raw_count, boxes} from last VLM run
 };
 
 /* ───────────────────────── API (server stubs) ───────────────────────── */
@@ -86,7 +96,9 @@ function makeDemo() {
 
 /* ───────────────────────── helpers ───────────────────────── */
 const byId = id => S.data.boxes.find(b => b.id === id);
-const missById = id => S.missed.find(m => m.id === id);
+const circleById = id => S.missed.find(m => m.id === id) || S.goodCircles.find(m => m.id === id) || S.badCircles.find(m => m.id === id);
+const missById = circleById;  // alias used throughout
+const circleType = id => S.goodCircles.find(m => m.id === id) ? 'good' : S.badCircles.find(m => m.id === id) ? 'bad' : 'missed';
 const visible = b => S.elementsOn.has(b.element);
 const verdict = id => (S.marks[id] || {}).verdict || '';
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -108,16 +120,31 @@ function renderOverlay() {
   for (const b of S.data.boxes) {
     if (!visible(b)) continue;
     const v = verdict(b.id);
+    const boxStroke = b.confidence ? (CONF_COLORS[b.confidence] || '#fff') : (ELEMENT_COLORS[b.element] || '#fff');
+    const scoredCls = b.scored ? b.scored : '';
     const r = svgEl('rect', { x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1, 'data-id': b.id,
-                              class: `box ${v} ${S.sel === b.id ? 'sel' : ''}`, stroke: ELEMENT_COLORS[b.element] || '#fff' });
+                              class: `box ${v} ${scoredCls} ${S.sel === b.id ? 'sel' : ''}`, stroke: boxStroke });
     svg.append(r);
     if (v) svg.append(svgEl('rect', { x: b.x1 - pad, y: b.y1 - pad, width: b.x2 - b.x1 + 2 * pad,
                                       height: b.y2 - b.y1 + 2 * pad, class: `ring ${v}` }));
   }
-  for (const m of S.missed)
-    svg.append(svgEl('circle', { cx: m.cx, cy: m.cy, r: m.r, 'data-id': m.id,
-      class: `miss ${S.sel === m.id ? 'sel' : ''} ${S.drag && S.drag.id === m.id ? 'dragging' : ''}` }));
-  if (S.draft) svg.append(svgEl('circle', { cx: S.draft.cx, cy: S.draft.cy, r: S.draft.r, class: 'draft' }));
+  const allCircles = [
+    ...S.missed.map(m => ({...m, ctype: 'missed'})),
+    ...S.goodCircles.map(m => ({...m, ctype: 'good'})),
+    ...S.badCircles.map(m => ({...m, ctype: 'bad'})),
+  ];
+  for (const m of allCircles) {
+    const x1 = Math.min(m.x1, m.x2), y1 = Math.min(m.y1, m.y2);
+    svg.append(svgEl('rect', { x: x1, y: y1, width: Math.abs(m.x2 - m.x1), height: Math.abs(m.y2 - m.y1),
+      'data-id': m.id,
+      class: `miss ${m.ctype} ${S.sel === m.id ? 'sel' : ''} ${S.drag && S.drag.id === m.id ? 'dragging' : ''}` }));
+  }
+  if (S.draft) {
+    const dx1 = Math.min(S.draft.x1, S.draft.x2), dy1 = Math.min(S.draft.y1, S.draft.y2);
+    svg.append(svgEl('rect', { x: dx1, y: dy1, width: Math.abs(S.draft.x2 - S.draft.x1),
+      height: Math.abs(S.draft.y2 - S.draft.y1),
+      class: `draft ${S.mode !== 'select' ? S.mode : 'missed'}` }));
+  }
 }
 
 function renderChips() {
@@ -138,11 +165,11 @@ function renderChips() {
 }
 
 function renderStats() {
-  const n = S.data.boxes.length, vs = Object.values(S.marks).map(m => m.verdict).filter(Boolean);
-  const good = vs.filter(v => v === 'good').length, bad = vs.filter(v => v === 'bad').length;
-  $('progress-fill').style.width = `${n ? (good + bad) / n * 100 : 0}%`;
-  $('stats').innerHTML = `<div><b>${good + bad}/${n}</b><span>reviewed</span></div>
-    <div class="s-good"><b>${good}</b><span>good</span></div><div class="s-bad"><b>${bad}</b><span>bad</span></div>
+  const total = S.goodCircles.length + S.badCircles.length + S.missed.length;
+  $('progress-fill').style.width = total ? '100%' : '0%';
+  $('stats').innerHTML = `<div><b>${total}</b><span>circles</span></div>
+    <div class="s-good"><b>${S.goodCircles.length}</b><span>good</span></div>
+    <div class="s-bad"><b>${S.badCircles.length}</b><span>bad</span></div>
     <div class="s-miss"><b>${S.missed.length}</b><span>missed</span></div>`;
 }
 
@@ -162,8 +189,11 @@ function renderDetail() {
       <span>Source</span><span>${esc(S.data.model)} · ${esc(S.data.method)}</span></div>`;
   } else {
     const [h, w] = S.data.shape;
-    $('detail-body').innerHTML = `<div class="kv"><span>Type</span><span style="color:var(--miss);font-weight:600">Missed particle</span>
-      <span>Centre</span><span>x ${Math.round(m.cx * w)}, y ${Math.round(m.cy * h)} px · r ${Math.round(m.r * w)} px</span></div>`;
+    const ct = circleType(id);
+    const ctColor = ct === 'good' ? 'var(--good)' : ct === 'bad' ? 'var(--bad)' : 'var(--miss)';
+    const ctLabel = ct === 'good' ? 'Good box' : ct === 'bad' ? 'Bad box' : 'Missed box';
+    $('detail-body').innerHTML = `<div class="kv"><span>Type</span><span style="color:${ctColor};font-weight:600">${ctLabel}</span>
+      <span>Location</span><span>x ${Math.round(Math.min(m.x1,m.x2)*w)}–${Math.round(Math.max(m.x1,m.x2)*w)}, y ${Math.round(Math.min(m.y1,m.y2)*h)}–${Math.round(Math.max(m.y1,m.y2)*h)} px</span></div>`;
   }
   const verdictRow = document.querySelector('.verdict');
   verdictRow.innerHTML = b
@@ -192,14 +222,17 @@ function renderList() {
   const items = [
     ...S.data.boxes.map(b => ({ id: b.id, el: b.element, st: verdict(b.id) || 'todo', note: (S.marks[b.id] || {}).comment
         || ((S.marks[b.id] || {}).reasons || []).join(', ') })),
-    ...S.missed.map(m => ({ id: m.id, el: null, st: 'missed', note: m.comment })),
+    ...S.goodCircles.map(m => ({ id: m.id, el: null, st: 'good', note: m.comment || 'good circle' })),
+    ...S.badCircles.map(m => ({ id: m.id, el: null, st: 'bad', note: m.comment || 'bad circle' })),
+    ...S.missed.map(m => ({ id: m.id, el: null, st: 'missed', note: m.comment || 'missed particle' })),
   ].filter(x => S.list === 'all' || x.st === S.list);
   if (!items.length) { ul.innerHTML = '<li class="mut">Nothing here.</li>'; return; }
   for (const x of items) {
     const li = document.createElement('li'); li.className = S.sel === x.id ? 'sel' : '';
     const sym = { good: '✓', bad: '✗', missed: '◯', todo: '·' }[x.st];
+    const dotColor = x.el ? ELEMENT_COLORS[x.el] : x.st === 'good' ? 'var(--good)' : x.st === 'bad' ? 'var(--bad)' : 'var(--miss)';
     li.innerHTML = `<span class="st ${x.st}">${sym}</span>` +
-      (x.el ? `<i class="el" style="background:${ELEMENT_COLORS[x.el]}"></i>` : '<i class="el" style="background:var(--miss)"></i>') +
+      `<i class="el" style="background:${dotColor}"></i>` +
       `<b>${esc(x.id)}</b><span class="note">${esc(x.note || (x.el || 'missed particle'))}</span>`;
     li.onclick = () => select(x.id, true);
     ul.append(li);
@@ -209,10 +242,14 @@ function renderList() {
 function renderControls() {
   document.querySelectorAll('.seg[data-ctl] button[data-v]').forEach(b =>
     b.setAttribute('aria-pressed', S[b.parentNode.dataset.ctl] === b.dataset.v));
-  $('tab-review').classList.toggle('mode-missed', S.mode === 'missed');
-  $('mode-hint').innerHTML = S.mode === 'missed'
-    ? 'Circle mode: drag on a particle the VLM missed to place a circle. Drag an existing circle to move it. <kbd>Esc</kbd> or <kbd>S</kbd> to go back.'
-    : 'Select mode: click a box. Drag a placed circle to move it. <kbd>G</kbd> good · <kbd>B</kbd> bad · <kbd>N</kbd>/<kbd>P</kbd> next / previous · <kbd>?</kbd> shortcuts.';
+  $('tab-review').classList.toggle('mode-circle', S.mode !== 'select');
+  const hints = {
+    select: 'Select mode: click a box or circle. <kbd>N</kbd>/<kbd>P</kbd> next / previous · <kbd>G</kbd> good circle mode · <kbd>B</kbd> bad · <kbd>M</kbd> missed · <kbd>?</kbd> shortcuts.',
+    good:   'Good circle mode: drag to draw a circle around a confirmed real particle. <kbd>Esc</kbd>/<kbd>S</kbd> to go back.',
+    bad:    'Bad circle mode: drag to draw a circle around a false positive / noise region. <kbd>Esc</kbd>/<kbd>S</kbd> to go back.',
+    missed: 'Missed circle mode: drag to draw a circle around a particle the detection missed. <kbd>Esc</kbd>/<kbd>S</kbd> to go back.',
+  };
+  $('mode-hint').innerHTML = hints[S.mode] || '';
   $('zoom-label').textContent = S.zoom ? `${ZOOMS[S.zoom]}×` : 'Fit';
 }
 
@@ -223,11 +260,88 @@ function layoutStage() {
   st.style.width = st.style.height = `${size}px`;
 }
 
-function renderAll() { renderOverlay(); renderChips(); renderStats(); renderDetail(); renderList(); renderControls(); }
+/* ───────────────────────── scoring ───────────────────────── */
+function computeScore() {
+  const posGt = [...S.goodCircles, ...S.missed];  // real particles
+  const negGt = S.badCircles;                      // known false positives
+  const boxes = S.data?.boxes || [];
+
+  let tp = 0, fp = 0, unscored = 0;
+  const hitCircleIds = new Set();
+
+  for (const box of boxes) {
+    const cx = (box.x1 + box.x2) / 2;
+    const cy = (box.y1 + box.y2) / 2;
+    let hitPos = false, hitNeg = false;
+    const inRect = (c) => cx >= Math.min(c.x1,c.x2) && cx <= Math.max(c.x1,c.x2) &&
+                          cy >= Math.min(c.y1,c.y2) && cy <= Math.max(c.y1,c.y2);
+    for (const c of posGt) {
+      if (inRect(c)) { hitPos = true; hitCircleIds.add(c.id); break; }
+    }
+    if (!hitPos) {
+      for (const c of negGt) { if (inRect(c)) { hitNeg = true; break; } }
+    }
+    box.scored = hitPos ? 'tp' : hitNeg ? 'fp' : 'unscored';
+    if (hitPos) tp++; else if (hitNeg) fp++; else unscored++;
+  }
+
+  const fn = posGt.length - hitCircleIds.size;
+  const precision = tp + fp > 0 ? tp / (tp + fp) : 0;
+  const recall    = posGt.length > 0 ? tp / posGt.length : 0;
+  const f1        = precision + recall > 0 ? 2 * precision * recall / (precision + recall) : 0;
+  return { tp, fp, fn, unscored, precision, recall, f1,
+           hasVlm: boxes.length > 0, hasGt: posGt.length > 0 || negGt.length > 0 };
+}
+
+function renderScore() {
+  const hint    = $('score-hint');
+  const stats   = $('score-stats');
+  const table   = $('score-table');
+  const expRow  = $('export-row');
+
+  if (!S.vlmRun) {
+    hint.hidden = false; stats.hidden = true; table.hidden = true; expRow.hidden = true;
+    hint.textContent = 'Run VLM first, then draw ground truth circles.';
+    return;
+  }
+  // computeScore() already ran in renderAll() — read from box.scored counts
+  const boxes = S.data?.boxes || [];
+  const sc = {
+    tp: boxes.filter(b => b.scored === 'tp').length,
+    fp: boxes.filter(b => b.scored === 'fp').length,
+    unscored: boxes.filter(b => b.scored === 'unscored').length,
+  };
+  const posGt2 = S.goodCircles.length + S.missed.length;
+  sc.fn = Math.max(0, posGt2 - sc.tp);
+  sc.precision = sc.tp + sc.fp > 0 ? sc.tp / (sc.tp + sc.fp) : 0;
+  sc.recall    = posGt2 > 0 ? sc.tp / posGt2 : 0;
+  sc.f1        = sc.precision + sc.recall > 0 ? 2 * sc.precision * sc.recall / (sc.precision + sc.recall) : 0;
+
+  if (!posGt2) {
+    hint.hidden = false; stats.hidden = true; table.hidden = true; expRow.hidden = true;
+    hint.textContent = `VLM found ${boxes.length} boxes. Draw ground truth boxes to score.`;
+    return;
+  }
+  hint.hidden = true;
+  const posGt = S.goodCircles.length + S.missed.length;
+  stats.hidden = false;
+  stats.innerHTML = `<div><b>${sc.tp}</b><span>TP</span></div><div class="s-bad"><b>${sc.fp}</b><span>FP</span></div>
+    <div class="s-miss"><b>${sc.fn}</b><span>FN</span></div><div><b>${sc.unscored}</b><span>unscore</span></div>`;
+  table.hidden = false;
+  $('sc-precision').textContent = (sc.precision * 100).toFixed(1) + '%';
+  $('sc-recall').textContent    = (sc.recall    * 100).toFixed(1) + '%';
+  $('sc-f1').textContent        = (sc.f1        * 100).toFixed(1) + '%';
+  expRow.hidden = false;
+}
+
+function renderAll() {
+  if (S.vlmRun) computeScore();  // must run before renderOverlay so scored classes are correct
+  renderOverlay(); renderChips(); renderStats(); renderDetail(); renderList(); renderControls(); renderScore();
+}
 
 /* ───────────────────────── actions ───────────────────────── */
 function select(id, scroll) {
-  S.sel = id; renderAll();
+  S.sel = S.sel === id ? null : id; renderAll();  // click same to deselect
   if (scroll) {
     const el = $('overlay').querySelector(`[data-id="${id}"]`);
     if (el && S.zoom) el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
@@ -250,25 +364,51 @@ function setVerdict(v) {
   if (v === 'good') step(1, true); else renderAll();
 }
 function deleteMiss() {
-  const i = S.missed.findIndex(m => m.id === S.sel);
-  if (i >= 0) { S.missed.splice(i, 1); S.sel = null; renderAll(); }
+  const id = S.sel;
+  for (const arr of [S.missed, S.goodCircles, S.badCircles]) {
+    const i = arr.findIndex(m => m.id === id);
+    if (i >= 0) { arr.splice(i, 1); S.sel = null; renderAll(); return; }
+  }
 }
 
-function annotationJSON() {
-  return {
-    sample: S.data.sample, method: S.data.method, model: S.data.model, image_shape: S.data.shape,
-    created: new Date().toISOString(),
-    items: S.data.boxes.filter(b => S.marks[b.id]).map(b => ({
-      box_id: b.id, element: b.element, box: { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 },
-      verdict: S.marks[b.id].verdict, reasons: S.marks[b.id].reasons || [], comment: S.marks[b.id].comment || '' })),
-    missed: S.missed.map(m => ({ id: m.id, circle: { cx: m.cx, cy: m.cy, r: m.r },
-      box: { x1: m.cx - m.r, y1: m.cy - m.r, x2: m.cx + m.r, y2: m.cy + m.r }, comment: m.comment || '' })),
-  };
+/* ───────────────────────── VLM run helpers ───────────────────────── */
+function loadVlmResult(result) {
+  S.vlmRun = result;
+  if (S.data) S.data.boxes = result.boxes || [];
+  if (S.data) S.elementsOn = new Set([F.element]);
+  toast(`VLM: ${(result.boxes || []).length} boxes loaded (from ${result.raw_count} raw).`);
+  renderAll(); layoutStage();
+}
+
+let _vlmRunCache = [];   // last-fetched run list for the current element
+
+async function loadVlmRunHistory(folder, element) {
+  const res = await api('GET', `/api/vlm-runs?folder=${encodeURIComponent(folder)}&element=${encodeURIComponent(element)}`);
+  _vlmRunCache = (res.status === 200 ? res.runs : []) || [];
+  const ul = $('run-history');
+  $('run-history-label').textContent = element ? `for ${element}` : '';
+  ul.replaceChildren();
+  if (!_vlmRunCache.length) {
+    ul.innerHTML = '<li class="mut">No runs yet for this element.</li>'; return;
+  }
+  for (const run of _vlmRunCache) {
+    const li = document.createElement('li');
+    const ts = run.timestamp.replace('T', ' ').replace('Z', '');
+    li.innerHTML = `<span class="st good">▶</span><b>${esc(ts)}</b>
+      <span class="note">${esc(run.model)} · ${run.count} boxes</span>
+      <button style="margin-left:auto;padding:2px 8px;font-size:12px" data-ts="${esc(run.timestamp)}">Load</button>`;
+    li.querySelector('button').onclick = async () => {
+      const res = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(folder)}&element=${encodeURIComponent(element)}&file=${encodeURIComponent(run.file)}`);
+      if (res.status === 200) { loadVlmResult(res); document.querySelector('.tabs button[data-tab="review"]').click(); }
+      else toast(res.error || 'Failed to load run', true);
+    };
+    ul.append(li);
+  }
 }
 
 function modal(title, html) { $('modal-title').textContent = title; $('modal-body').innerHTML = html; $('modal').hidden = false; }
-const SHORTCUTS = [['S', 'Select mode'], ['M', 'Circle-missed mode'], ['G', 'Mark selected box good (and go to next)'],
-  ['B', 'Mark selected box bad'], ['C', 'Focus the comment box'], ['N / P', 'Next unreviewed / previous box'],
+const SHORTCUTS = [['S', 'Select mode'], ['G', 'Good circle mode'], ['B', 'Bad circle mode'], ['M', 'Missed circle mode'],
+  ['C', 'Focus the comment box'], ['N / P', 'Next / previous box'],
   ['Del', 'Delete selected circle'], ['Esc', 'Deselect / leave circle mode'], ['+ / − / 0', 'Zoom in / out / fit'],
   ['H', 'Boxes on / off'], ['Ctrl+S', 'Save session'], ['?', 'This help']];
 
@@ -278,7 +418,25 @@ const ACTIONS = {
   'zoom-fit': () => { S.zoom = 0; layoutStage(); renderControls(); },
   next: () => step(1, true), prev: () => step(-1, false),
   'delete-miss': deleteMiss,
-  save: async () => report(await api('POST', '/api/annotations', annotationJSON()), 'Saved.'),
+  save: async () => {
+    if (!F.folderName || !F.element) { toast('Open a folder and select an element first.', true); return; }
+    const total = S.goodCircles.length + S.badCircles.length + S.missed.length;
+    const res = await api('POST', '/api/annotations', annotationJSON());
+    report(res, `Saved ${total} circle(s) for ${F.element}.`);
+    if (res.status === 200) updateAnnotationStatus();
+  },
+  'reset-annotations': async () => {
+    if (!F.folderName || !F.element) { toast('No element loaded.', true); return; }
+    if (!confirm(`Delete saved annotations for ${F.element} in ${F.folderName}?`)) return;
+    const res = await api('POST', '/api/annotations/delete', { folder_name: F.folderName, element: F.element });
+    if (res.status === 200) {
+      S.marks = {}; S.missed = []; S.goodCircles = []; S.badCircles = [];
+      S.sel = null; S.nextMiss = 1; S.nextGood = 1; S.nextBad = 1;
+      toast(`Annotations reset for ${F.element}.`); renderAll(); updateAnnotationStatus();
+    } else {
+      toast(res.error || 'Reset failed.', true);
+    }
+  },
   preview: () => modal('annotations.json (what Save will write)', `<pre>${esc(JSON.stringify(annotationJSON(), null, 2))}</pre>`),
   help: () => modal('Keyboard shortcuts', '<table>' + SHORTCUTS.map(([k, d]) =>
     `<tr><td>${k.split(' / ').map(x => `<kbd>${esc(x)}</kbd>`).join(' / ')}</td><td>${esc(d)}</td></tr>`).join('') + '</table>'),
@@ -286,6 +444,58 @@ const ACTIONS = {
   distill: async () => report(await api('POST', '/api/lessons/distill', {}), 'Lessons updated.'),
   'lessons-reload': async () => report(await api('GET', '/api/lessons'), 'Reloaded.'),
   evaluate: async () => report(await api('POST', '/api/evaluate', {}), 'Scored.'),
+  'run-vlm': async () => {
+    if (!F.folderName || !F.element) { toast('Open a folder and select an element first.', true); return; }
+    const btn = $('btn-run-vlm');
+    btn.disabled = true; btn.textContent = 'Running…';
+    $('run-status').textContent = 'Running 5 passes (may take 30–90s)…';
+    $('run-progress').hidden = false;
+    $('run-progress-fill').style.width = '0%';
+    // Animate progress bar: ~12s per pass estimate
+    let pass = 0;
+    const progInterval = setInterval(() => {
+      pass = Math.min(pass + 1, 4);
+      $('run-progress-fill').style.width = `${pass / 5 * 90}%`;
+      $('run-progress-label').textContent = `Pass ${pass}/5 running…`;
+    }, 12000);
+
+    const res = await api('POST', '/api/vlm-run', { folder_name: F.folderName, element: F.element });
+    clearInterval(progInterval);
+    $('run-progress-fill').style.width = '100%';
+    $('run-progress-label').textContent = res.status === 200 ? 'Done.' : 'Failed.';
+    btn.disabled = false; btn.textContent = 'Run VLM';
+
+    if (res.status !== 200) {
+      toast(res.error || 'VLM run failed', true);
+      $('run-status').textContent = 'Failed — see terminal for details.';
+      return;
+    }
+    $('run-status').textContent = `Done — ${res.boxes.length} boxes (${res.raw_count} raw, ${res.usage?.input_tokens ?? '?'} in-tokens)`;
+    loadVlmResult(res);
+    await loadVlmRunHistory(F.folderName, F.element);
+    // Switch to Review tab to annotate
+    document.querySelector('.tabs button[data-tab="review"]').click();
+  },
+  'export-comparison': async () => {
+    if (!S.vlmRun || !F.folderName || !F.element) { toast('No VLM run loaded.', true); return; }
+    const sc = computeScore();
+    const res = await api('POST', '/api/export', {
+      folder_name:    F.folderName,
+      element:        F.element,
+      timestamp:      S.vlmRun.timestamp,
+      good_circles:   S.goodCircles,
+      bad_circles:    S.badCircles,
+      missed_circles: S.missed,
+      vlm_boxes:      S.data.boxes,
+      score:          sc,
+    });
+    if (res.status !== 200) { toast(res.error || 'Export failed', true); return; }
+    const a = document.createElement('a');
+    a.href = res.image;
+    a.download = `${F.folderName}_${F.element}_comparison.png`;
+    a.click();
+    toast('Comparison PNG downloaded.');
+  },
 };
 
 /* ───────────────────────── events ───────────────────────── */
@@ -295,6 +505,8 @@ function bind() {
     const v = ev.target.closest('[data-verdict]'); if (v) return setVerdict(v.dataset.verdict);
     const s = ev.target.closest('.seg[data-ctl] button[data-v]');
     if (s) { S[s.parentNode.dataset.ctl] = s.dataset.v; if (s.parentNode.dataset.ctl === 'mode') S.draft = null; renderAll(); }
+    const iv = ev.target.closest('button[data-imgview]');
+    if (iv) switchImageView(iv.dataset.imgview);
     const t = ev.target.closest('.tabs button');
     if (t) {
       document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b === t));
@@ -317,11 +529,11 @@ function bind() {
     return { x: (ev.clientX - r.left) / r.width, y: (ev.clientY - r.top) / r.height }; };
   svg.addEventListener('pointerdown', ev => {
     const hit = ev.target.closest('[data-id]');
-    // clicking or dragging a placed circle — select it and start move
+    // clicking or dragging any placed GT rect — select it and start move
     if (hit && hit.classList.contains('miss')) {
-      const p = pt(ev), m = missById(hit.dataset.id);
+      const p = pt(ev), m = circleById(hit.dataset.id);
       select(hit.dataset.id);
-      S.drag = { id: hit.dataset.id, origCx: m.cx, origCy: m.cy, startX: p.x, startY: p.y };
+      if (S.sel) S.drag = { id: hit.dataset.id, origX1: m.x1, origY1: m.y1, origX2: m.x2, origY2: m.y2, startX: p.x, startY: p.y };
       svg.setPointerCapture(ev.pointerId);
       return;
     }
@@ -329,24 +541,28 @@ function bind() {
       if (hit) select(hit.dataset.id); else { S.sel = null; renderAll(); }
       return;
     }
-    // missed mode on empty space — draw new circle
-    const p = pt(ev); S.draft = { cx: p.x, cy: p.y, r: 0 }; svg.setPointerCapture(ev.pointerId); renderOverlay();
+    // drawing mode on empty space — start draft rect
+    const p = pt(ev); S.draft = { x1: p.x, y1: p.y, x2: p.x, y2: p.y }; svg.setPointerCapture(ev.pointerId); renderOverlay();
   });
   svg.addEventListener('pointermove', ev => {
     if (S.drag) {
-      const p = pt(ev), m = missById(S.drag.id);
+      const p = pt(ev), m = circleById(S.drag.id);
       if (m) {
-        m.cx = Math.max(m.r, Math.min(1 - m.r, S.drag.origCx + (p.x - S.drag.startX)));
-        m.cy = Math.max(m.r, Math.min(1 - m.r, S.drag.origCy + (p.y - S.drag.startY)));
+        const dx = p.x - S.drag.startX, dy = p.y - S.drag.startY;
+        m.x1 = Math.max(0, Math.min(1, S.drag.origX1 + dx));
+        m.y1 = Math.max(0, Math.min(1, S.drag.origY1 + dy));
+        m.x2 = Math.max(0, Math.min(1, S.drag.origX2 + dx));
+        m.y2 = Math.max(0, Math.min(1, S.drag.origY2 + dy));
       }
       renderOverlay(); renderDetail(); return;
     }
-    if (S.draft) { const p = pt(ev); S.draft.r = Math.hypot(p.x - S.draft.cx, p.y - S.draft.cy); renderOverlay(); return; }
+    if (S.draft) { const p = pt(ev); S.draft.x2 = p.x; S.draft.y2 = p.y; renderOverlay(); return; }
     const hit = ev.target.closest('[data-id]'), tip = $('tip');
     if (!hit) { tip.hidden = true; return; }
-    const id = hit.dataset.id, b = byId(id), v = verdict(id);
+    const id = hit.dataset.id, b = byId(id), v = verdict(id), circ = circleById(id);
+    const ctLabel = circ ? (circleType(id) === 'good' ? 'good box' : circleType(id) === 'bad' ? 'bad box' : 'missed box') : '';
     tip.innerHTML = b ? `<b>${esc(id)}</b> · ${esc(b.element)}${v ? ` · ${v}` : ''}<br>${px(b)}`
-                      : `<b>${esc(id)}</b> · missed particle${missById(id).comment ? '<br>' + esc(missById(id).comment) : ''}`;
+                      : `<b>${esc(id)}</b> · ${ctLabel}${circ?.comment ? '<br>' + esc(circ.comment) : ''}`;
     tip.hidden = false; tip.style.left = ev.clientX + 14 + 'px'; tip.style.top = ev.clientY + 14 + 'px';
   });
   svg.addEventListener('pointerleave', () => { $('tip').hidden = true; });
@@ -354,9 +570,22 @@ function bind() {
     if (S.drag) { S.drag = null; renderAll(); return; }
     if (!S.draft) return;
     const d = S.draft; S.draft = null;
-    if (d.r < 0.008) { renderOverlay(); toast('Drag a little further to draw a circle.'); return; }
-    const m = { id: 'M' + S.nextMiss++, cx: d.cx, cy: d.cy, r: d.r, comment: '' };
-    S.missed.push(m); select(m.id); $('comment').focus();
+    const rw = Math.abs(d.x2 - d.x1), rh = Math.abs(d.y2 - d.y1);
+    if (rw < 0.01 || rh < 0.01) { renderOverlay(); toast('Drag further to draw a box.'); return; }
+    const x1 = Math.min(d.x1, d.x2), y1 = Math.min(d.y1, d.y2);
+    const x2 = Math.max(d.x1, d.x2), y2 = Math.max(d.y1, d.y2);
+    let m;
+    if (S.mode === 'good') {
+      m = { id: 'G' + S.nextGood++, x1, y1, x2, y2, comment: '' };
+      S.goodCircles.push(m);
+    } else if (S.mode === 'bad') {
+      m = { id: 'B' + S.nextBad++, x1, y1, x2, y2, comment: '' };
+      S.badCircles.push(m);
+    } else {
+      m = { id: 'M' + S.nextMiss++, x1, y1, x2, y2, comment: '' };
+      S.missed.push(m);
+    }
+    select(m.id); $('comment').focus();
   });
 
   document.addEventListener('keydown', ev => {
@@ -365,12 +594,29 @@ function bind() {
     if (ev.key === 'Escape') {
       if (!$('modal').hidden) return ($('modal').hidden = true);
       if (typing) return document.activeElement.blur();
-      S.draft = null; if (S.mode === 'missed') S.mode = 'select'; else S.sel = null; return renderAll();
+      S.draft = null; if (S.mode !== 'select') S.mode = 'select'; else S.sel = null; return renderAll();
+    }
+    // Arrow up/down: cycle through elements (works from anywhere, not just typing)
+    if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) {
+      const sel = $('sel-element');
+      if (sel && sel.options.length > 1 && document.activeElement.tagName !== 'SELECT') {
+        ev.preventDefault();
+        const n = sel.options.length;
+        sel.selectedIndex = ev.key === 'ArrowDown'
+          ? (sel.selectedIndex + 1) % n
+          : (sel.selectedIndex - 1 + n) % n;
+        loadElement(sel.value);
+        loadVlmRunHistory(F.folderName, sel.value);
+        return;
+      }
     }
     if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const k = ev.key.toLowerCase();
-    const map = { g: () => setVerdict('good'), b: () => setVerdict('bad'), n: ACTIONS.next, p: ACTIONS.prev,
-      s: () => { S.mode = 'select'; renderAll(); }, m: () => { S.mode = 'missed'; renderAll(); },
+    const map = { n: ACTIONS.next, p: ACTIONS.prev,
+      s: () => { S.mode = 'select'; renderAll(); },
+      g: () => { S.mode = 'good'; renderAll(); },
+      b: () => { S.mode = 'bad'; renderAll(); },
+      m: () => { S.mode = 'missed'; renderAll(); },
       h: () => { S.boxes = S.boxes === 'on' ? 'off' : 'on'; renderAll(); },
       c: () => { if (S.sel) { ev.preventDefault(); $('comment').focus(); } },
       delete: deleteMiss, backspace: deleteMiss, '+': ACTIONS['zoom-in'], '=': ACTIONS['zoom-in'],
@@ -380,14 +626,251 @@ function bind() {
   window.addEventListener('resize', layoutStage);
 }
 
+/* ───────────────────────── folder / element state ───────────────────────── */
+// Keyed by element name: { tiffFile, pngFile, blobsJson }
+const F = {
+  folderName: '',       // basename of the opened folder (used as storage key)
+  files: {},            // element → { tiff: File|null, png: File|null }
+  blobs: {},            // element → [{id, x1,y1,x2,y2}]  from *_all_blobs.json if present
+  element: '',          // currently loaded element
+  origImageUrl: null,   // cached original data URL for current element
+  imageView: 'original',// 'original' | 'vlm'
+};
+
+// TIFF filename patterns: scan_0_Fe.tiff  or  Fe.tiff  or  scan_Fe.tiff etc.
+function elementFromFilename(name) {
+  const m = name.match(/[_-]([A-Z][a-z]?)\.tiff?$/i) || name.match(/^([A-Z][a-z]?)\.tiff?$/i);
+  return m ? m[1] : null;
+}
+
+async function handleFolderPick(files) {
+  F.files = {}; F.blobs = {}; F.folderName = '';
+
+  // Derive folder name from first file's webkitRelativePath
+  if (files[0]?.webkitRelativePath) {
+    F.folderName = files[0].webkitRelativePath.split('/')[0];
+  }
+
+  let blobsJson = null;
+  for (const f of files) {
+    const name = f.name;
+    if (name.endsWith('_all_blobs.json')) { blobsJson = f; continue; }
+    const el = elementFromFilename(name);
+    if (!el) continue;
+    if (!F.files[el]) F.files[el] = { tiff: null, png: null };
+    if (name.match(/\.tiff?$/i)) F.files[el].tiff = f;
+    else if (name.endsWith('_original.png')) F.files[el].png = f;  // prefer original over model_input
+    else if (name.endsWith('.png') && !F.files[el].png) F.files[el].png = f;
+  }
+
+  // Parse blobs JSON if present
+  if (blobsJson) {
+    try {
+      const text = await blobsJson.text();
+      const data = JSON.parse(text);
+      for (const [el, elData] of Object.entries(data.elements || {})) {
+        F.blobs[el] = (elData.blobs || []).map(b => ({
+          id: `${el}_${b.id}`, element: el,
+          x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2,
+        }));
+      }
+    } catch (e) { console.warn('Could not parse all_blobs.json:', e); }
+  }
+
+  const elements = Object.keys(F.files).sort();
+  if (!elements.length) { toast('No TIFF or PNG files found in this folder.', true); return; }
+
+  // Populate element dropdown
+  const sel = $('sel-element');
+  sel.replaceChildren();
+  for (const el of elements) sel.append(new Option(el, el));
+  $('lbl-element').hidden = false;
+
+  $('data-badge').textContent = F.folderName || 'folder';
+  $('data-badge').title = `${elements.length} elements · ${blobsJson ? 'boxes loaded' : 'no detection JSON'}`;
+  $('data-badge').className = 'badge live';
+
+  await loadElement(elements[0]);
+  loadVlmRunHistory(F.folderName, elements[0]);
+}
+
+async function loadElement(el) {
+  if (!el || !F.files[el]) return;
+  F.element = el;
+  $('sel-element').value = el;
+
+  const badge = $('data-badge');
+  badge.textContent = `${F.folderName} / ${el}`;
+
+  const entry = F.files[el];
+  let imageDataUrl = null;
+
+  // Prefer existing PNG; fall back to TIFF→server conversion
+  if (entry.png) {
+    imageDataUrl = await readFileAsDataURL(entry.png);
+  } else if (entry.tiff) {
+    badge.textContent = 'converting…';
+    const tiffB64 = await readFileAsBase64(entry.tiff);
+    const res = await api('POST', '/api/convert-tiff', { data: tiffB64, element: el, folder: F.folderName });
+    if (res.status !== 200) { toast(res.error || 'TIFF conversion failed', true); badge.textContent = 'error'; return; }
+    imageDataUrl = res.image;
+    badge.textContent = `${F.folderName} / ${el}`;  // reset immediately after conversion
+  }
+
+  if (!imageDataUrl) { toast(`No image file found for ${el}`, true); return; }
+
+  F.origImageUrl = imageDataUrl;   // store before any await so switch-back always works
+  F.imageView = 'original';
+  updateViewToggle();
+
+  // Build data object matching what the rest of the app expects
+  const boxes = F.blobs[el] || [];
+  S.data = {
+    sample: F.folderName,
+    method: 'manual',
+    model: 'human',
+    shape: [150, 150],   // updated below once image loads
+    image: imageDataUrl,
+    elements: [el],
+    boxes,
+  };
+  S.marks = {}; S.missed = []; S.goodCircles = []; S.badCircles = [];
+  S.sel = null; S.nextMiss = 1; S.nextGood = 1; S.nextBad = 1;
+  S.vlmRun = null;
+  S.elementsOn = new Set([el]);
+  // Update Run tab labels
+  if ($('run-loaded-label')) $('run-loaded-label').textContent = `${F.folderName} / ${el}`;
+  if ($('run-history-label')) $('run-history-label').textContent = `for ${el}`;
+
+  $('composite').onload = () => {
+    S.data.shape = [$('composite').naturalHeight, $('composite').naturalWidth];
+    renderAll(); layoutStage();
+  };
+  $('composite').src = imageDataUrl;
+
+  // Try to load existing annotations for this element
+  const saved = await api('GET', `/api/annotations?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}`);
+  if (saved.status === 200 && saved.found) {
+    const toRect = m => m.x1 !== undefined ? m : { ...m, ...m.box };
+    S.missed = (saved.missed || []).map(toRect);
+    S.goodCircles = (saved.good_circles || []).map(toRect);
+    S.badCircles = (saved.bad_circles || []).map(toRect);
+    S.nextMiss = S.missed.length + 1;
+    S.nextGood = S.goodCircles.length + 1;
+    S.nextBad = S.badCircles.length + 1;
+    for (const item of (saved.items || [])) S.marks[item.box_id] = { verdict: item.verdict, reasons: item.reasons || [], comment: item.comment || '' };
+    const total = S.missed.length + S.goodCircles.length + S.badCircles.length;
+    toast(`Loaded ${total} saved circle(s) for ${el}.`);
+  }
+
+  updateAnnotationStatus();
+  renderAll(); layoutStage();
+  badge.textContent = `${F.folderName} / ${el}`;
+  badge.className = 'badge live';
+}
+
+async function switchImageView(view) {
+  if (!F.folderName || !F.element) { toast('Open a folder and select an element first.', true); return; }
+  if (view === F.imageView) return;
+  if (view === 'vlm') {
+    const res = await api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}&type=vlm`);
+    if (res.status !== 200) {
+      toast('VLM input image not in cache — re-open the folder to regenerate it.', true);
+      return;
+    }
+    $('composite').src = res.image;
+  } else {
+    if (!F.origImageUrl) { toast('Original image not loaded.', true); return; }
+    $('composite').src = F.origImageUrl;
+  }
+  F.imageView = view;
+  updateViewToggle();
+}
+
+function updateViewToggle() {
+  const tog = $('view-toggle');
+  if (!tog) return;
+  tog.querySelectorAll('button[data-imgview]').forEach(b =>
+    b.setAttribute('aria-pressed', F.imageView === b.dataset.imgview));
+}
+
+function updateAnnotationStatus() {
+  $('ann-folder').textContent = F.folderName || '—';
+  $('ann-element').textContent = F.element || '—';
+  const totalC = S.goodCircles.length + S.badCircles.length + S.missed.length;
+  $('ann-count').textContent = totalC ? `${totalC} (${S.goodCircles.length}✓ ${S.badCircles.length}✗ ${S.missed.length}◯)` : '0';
+}
+
+/* ── file reading helpers ── */
+function readFileAsDataURL(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+function readFileAsBase64(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => {
+      // result is "data:...;base64,XXXX" — strip prefix
+      res(r.result.split(',')[1]);
+    };
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+
+/* ───────────────────────── updated annotationJSON ─────────────────────────── */
+function annotationJSON() {
+  return {
+    folder_name: F.folderName,
+    element: F.element,
+    sample: S.data?.sample || '',
+    method: S.data?.method || 'manual',
+    model: S.data?.model || 'human',
+    image_shape: S.data?.shape || [150, 150],
+    created: new Date().toISOString(),
+    items: (S.data?.boxes || []).filter(b => S.marks[b.id]).map(b => ({
+      box_id: b.id, element: b.element, box: { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 },
+      verdict: S.marks[b.id].verdict, reasons: S.marks[b.id].reasons || [], comment: S.marks[b.id].comment || '' })),
+    missed:       S.missed.map(m => ({ id: m.id,
+      box: { x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2), x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) }, comment: m.comment || '' })),
+    good_circles: S.goodCircles.map(m => ({ id: m.id,
+      box: { x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2), x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) }, comment: m.comment || '' })),
+    bad_circles:  S.badCircles.map(m => ({ id: m.id,
+      box: { x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2), x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) }, comment: m.comment || '' })),
+  };
+}
+
 /* ───────────────────────── start ───────────────────────── */
 async function init() {
-  S.data = makeDemo();                       // TODO: replace with api('GET', '/api/run?run=…&sample=…&method=…')
+  S.data = makeDemo();
   S.elementsOn = new Set(S.data.elements);
   $('composite').src = S.data.image;
   bind(); layoutStage(); renderAll();
-  const runs = await api('GET', '/api/runs');
-  $('data-badge').title = runs.status === 0 ? runs.error
-    : 'Loading real runs is not built yet — the page shows built-in demo data';
+
+  $('folder-input').addEventListener('change', e => {
+    const files = Array.from(e.target.files);
+    if (files.length) handleFolderPick(files);
+    e.target.value = '';   // allow re-opening same folder
+  });
+
+  $('sel-element').addEventListener('change', e => {
+    if (e.target.value) { loadElement(e.target.value); loadVlmRunHistory(F.folderName, e.target.value); }
+  });
+
+  // Load prompts into Run tab
+  api('GET', '/api/vlm-prompts').then(res => {
+    if (res.status === 200) {
+      $('prompt-overview-text').textContent = res.overview;
+      $('prompt-quadrant-text').textContent = res.quadrant;
+    } else {
+      const msg = res.status === 0 ? '(server not running)' : res.status === 404 ? '(restart server to load)' : `(error ${res.status})`;
+      $('prompt-overview-text').textContent = msg;
+      $('prompt-quadrant-text').textContent = msg;
+    }
+  });
 }
 init();
