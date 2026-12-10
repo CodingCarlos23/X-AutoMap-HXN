@@ -122,9 +122,12 @@ function renderOverlay() {
     const v = verdict(b.id);
     const boxStroke = b.confidence ? (CONF_COLORS[b.confidence] || '#fff') : (ELEMENT_COLORS[b.element] || '#fff');
     const scoredCls = b.scored ? b.scored : '';
+    const isSel = S.sel === b.id;
     const r = svgEl('rect', { x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1, 'data-id': b.id,
-                              class: `box ${v} ${scoredCls} ${S.sel === b.id ? 'sel' : ''}`, stroke: boxStroke });
+                              class: `box ${v} ${scoredCls} ${isSel ? 'sel' : ''}`, stroke: boxStroke });
     svg.append(r);
+    if (isSel) svg.append(svgEl('rect', { x: b.x1 - pad, y: b.y1 - pad, width: b.x2 - b.x1 + 2 * pad,
+                                          height: b.y2 - b.y1 + 2 * pad, class: 'sel-ring' }));
     if (v) svg.append(svgEl('rect', { x: b.x1 - pad, y: b.y1 - pad, width: b.x2 - b.x1 + 2 * pad,
                                       height: b.y2 - b.y1 + 2 * pad, class: `ring ${v}` }));
   }
@@ -262,80 +265,66 @@ function layoutStage() {
 
 /* ───────────────────────── scoring ───────────────────────── */
 function computeScore() {
-  const posGt = [...S.goodCircles, ...S.missed];  // real particles
-  const negGt = S.badCircles;                      // known false positives
+  // Stats come directly from what the user drew:
+  //   Good boxes  = TP  (confirmed correct detections)
+  //   Bad boxes   = FP  (confirmed wrong detections)
+  //   Missed boxes = FN (real particles VLM didn't find)
+  const tp = S.goodCircles.length;
+  const fp = S.badCircles.length;
+  const fn = S.missed.length;
+  const precision = tp + fp > 0 ? tp / (tp + fp) : null;
+  const recall    = tp + fn > 0 ? tp / (tp + fn) : null;
+  const f1 = precision !== null && recall !== null && precision + recall > 0
+    ? 2 * precision * recall / (precision + recall) : null;
+
+  // Color VLM boxes by geometric overlap with GT boxes (for overlay visualization only)
   const boxes = S.data?.boxes || [];
-
-  let tp = 0, fp = 0, unscored = 0;
-  const hitCircleIds = new Set();
-
+  const inRect = (box, c) => {
+    const cx = (box.x1 + box.x2) / 2, cy = (box.y1 + box.y2) / 2;
+    return cx >= Math.min(c.x1,c.x2) && cx <= Math.max(c.x1,c.x2) &&
+           cy >= Math.min(c.y1,c.y2) && cy <= Math.max(c.y1,c.y2);
+  };
   for (const box of boxes) {
-    const cx = (box.x1 + box.x2) / 2;
-    const cy = (box.y1 + box.y2) / 2;
-    let hitPos = false, hitNeg = false;
-    const inRect = (c) => cx >= Math.min(c.x1,c.x2) && cx <= Math.max(c.x1,c.x2) &&
-                          cy >= Math.min(c.y1,c.y2) && cy <= Math.max(c.y1,c.y2);
-    for (const c of posGt) {
-      if (inRect(c)) { hitPos = true; hitCircleIds.add(c.id); break; }
-    }
-    if (!hitPos) {
-      for (const c of negGt) { if (inRect(c)) { hitNeg = true; break; } }
-    }
-    box.scored = hitPos ? 'tp' : hitNeg ? 'fp' : 'unscored';
-    if (hitPos) tp++; else if (hitNeg) fp++; else unscored++;
+    if (S.goodCircles.some(c => inRect(box, c)))      box.scored = 'tp';
+    else if (S.badCircles.some(c => inRect(box, c))) box.scored = 'fp';
+    else                                              box.scored = 'unscored';
   }
 
-  const fn = posGt.length - hitCircleIds.size;
-  const precision = tp + fp > 0 ? tp / (tp + fp) : 0;
-  const recall    = posGt.length > 0 ? tp / posGt.length : 0;
-  const f1        = precision + recall > 0 ? 2 * precision * recall / (precision + recall) : 0;
-  return { tp, fp, fn, unscored, precision, recall, f1,
-           hasVlm: boxes.length > 0, hasGt: posGt.length > 0 || negGt.length > 0 };
+  return { tp, fp, fn, precision, recall, f1 };
 }
 
 function renderScore() {
-  const hint    = $('score-hint');
-  const stats   = $('score-stats');
-  const table   = $('score-table');
-  const expRow  = $('export-row');
+  const hint   = $('score-hint');
+  const stats  = $('score-stats');
+  const table  = $('score-table');
+  const expRow = $('export-row');
 
-  if (!S.vlmRun) {
+  const total = S.goodCircles.length + S.badCircles.length + S.missed.length;
+  if (!total) {
     hint.hidden = false; stats.hidden = true; table.hidden = true; expRow.hidden = true;
-    hint.textContent = 'Run VLM first, then draw ground truth circles.';
+    hint.textContent = S.vlmRun
+      ? `VLM found ${(S.data?.boxes||[]).length} boxes. Draw Good / Bad / Missed boxes to score.`
+      : 'Run VLM first, then draw Good / Bad / Missed boxes to score.';
     return;
   }
-  // computeScore() already ran in renderAll() — read from box.scored counts
-  const boxes = S.data?.boxes || [];
-  const sc = {
-    tp: boxes.filter(b => b.scored === 'tp').length,
-    fp: boxes.filter(b => b.scored === 'fp').length,
-    unscored: boxes.filter(b => b.scored === 'unscored').length,
-  };
-  const posGt2 = S.goodCircles.length + S.missed.length;
-  sc.fn = Math.max(0, posGt2 - sc.tp);
-  sc.precision = sc.tp + sc.fp > 0 ? sc.tp / (sc.tp + sc.fp) : 0;
-  sc.recall    = posGt2 > 0 ? sc.tp / posGt2 : 0;
-  sc.f1        = sc.precision + sc.recall > 0 ? 2 * sc.precision * sc.recall / (sc.precision + sc.recall) : 0;
 
-  if (!posGt2) {
-    hint.hidden = false; stats.hidden = true; table.hidden = true; expRow.hidden = true;
-    hint.textContent = `VLM found ${boxes.length} boxes. Draw ground truth boxes to score.`;
-    return;
-  }
+  const sc = computeScore();
   hint.hidden = true;
-  const posGt = S.goodCircles.length + S.missed.length;
   stats.hidden = false;
-  stats.innerHTML = `<div><b>${sc.tp}</b><span>TP</span></div><div class="s-bad"><b>${sc.fp}</b><span>FP</span></div>
-    <div class="s-miss"><b>${sc.fn}</b><span>FN</span></div><div><b>${sc.unscored}</b><span>unscore</span></div>`;
+  stats.innerHTML =
+    `<div class="s-good"><b>${sc.tp}</b><span>TP</span></div>` +
+    `<div class="s-bad"><b>${sc.fp}</b><span>FP</span></div>` +
+    `<div class="s-miss"><b>${sc.fn}</b><span>FN</span></div>`;
   table.hidden = false;
-  $('sc-precision').textContent = (sc.precision * 100).toFixed(1) + '%';
-  $('sc-recall').textContent    = (sc.recall    * 100).toFixed(1) + '%';
-  $('sc-f1').textContent        = (sc.f1        * 100).toFixed(1) + '%';
-  expRow.hidden = false;
+  const fmt = v => v === null ? '—' : (v * 100).toFixed(1) + '%';
+  $('sc-precision').textContent = fmt(sc.precision);
+  $('sc-recall').textContent    = fmt(sc.recall);
+  $('sc-f1').textContent        = fmt(sc.f1);
+  expRow.hidden = !S.vlmRun;
 }
 
 function renderAll() {
-  if (S.vlmRun) computeScore();  // must run before renderOverlay so scored classes are correct
+  computeScore();  // always run before renderOverlay so scored classes stay current
   renderOverlay(); renderChips(); renderStats(); renderDetail(); renderList(); renderControls(); renderScore();
 }
 
@@ -382,8 +371,8 @@ function loadVlmResult(result) {
 
 let _vlmRunCache = [];   // last-fetched run list for the current element
 
-async function loadVlmRunHistory(folder, element) {
-  const res = await api('GET', `/api/vlm-runs?folder=${encodeURIComponent(folder)}&element=${encodeURIComponent(element)}`);
+async function loadVlmRunHistory(folder, element, prefetched) {
+  const res = prefetched || await api('GET', `/api/vlm-runs?folder=${encodeURIComponent(folder)}&element=${encodeURIComponent(element)}`);
   _vlmRunCache = (res.status === 200 ? res.runs : []) || [];
   const ul = $('run-history');
   $('run-history-label').textContent = element ? `for ${element}` : '';
@@ -606,7 +595,6 @@ function bind() {
           ? (sel.selectedIndex + 1) % n
           : (sel.selectedIndex - 1 + n) % n;
         loadElement(sel.value);
-        loadVlmRunHistory(F.folderName, sel.value);
         return;
       }
     }
@@ -690,8 +678,7 @@ async function handleFolderPick(files) {
   $('data-badge').title = `${elements.length} elements · ${blobsJson ? 'boxes loaded' : 'no detection JSON'}`;
   $('data-badge').className = 'badge live';
 
-  await loadElement(elements[0]);
-  loadVlmRunHistory(F.folderName, elements[0]);
+  await loadElement(elements[0]);  // history loaded inside loadElement
 }
 
 async function loadElement(el) {
@@ -763,10 +750,23 @@ async function loadElement(el) {
     toast(`Loaded ${total} saved circle(s) for ${el}.`);
   }
 
-  updateAnnotationStatus();
-  renderAll(); layoutStage();
+  try { updateAnnotationStatus(); } catch(e) { toast(`updateAnnotationStatus error: ${e.message}`, true); }
+  try { renderAll(); } catch(e) { toast(`renderAll error: ${e.message}`, true); }
+  try { layoutStage(); } catch(e) { toast(`layoutStage error: ${e.message}`, true); }
   badge.textContent = `${F.folderName} / ${el}`;
   badge.className = 'badge live';
+
+  const _folder = F.folderName, _el = el;
+  try {
+    const hist = await api('GET', `/api/vlm-runs?folder=${encodeURIComponent(_folder)}&element=${encodeURIComponent(_el)}`);
+    if (F.element !== _el || F.folderName !== _folder) return;
+    loadVlmRunHistory(_folder, _el, hist);
+    if (hist.status === 200 && hist.runs?.length > 0) {
+      const run = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(_folder)}&element=${encodeURIComponent(_el)}&file=${encodeURIComponent(hist.runs[0].file)}`);
+      if (F.element !== _el || F.folderName !== _folder) return;
+      if (run.status === 200) loadVlmResult(run);
+    }
+  } catch(e) { toast(`VLM history error: ${e.message}`, true); }
 }
 
 async function switchImageView(view) {
@@ -841,6 +841,12 @@ function annotationJSON() {
       box: { x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2), x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) }, comment: m.comment || '' })),
     bad_circles:  S.badCircles.map(m => ({ id: m.id,
       box: { x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2), x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) }, comment: m.comment || '' })),
+    score: (() => {
+      const sc = computeScore();
+      return { tp: sc.tp, fp: sc.fp, fn: sc.fn,
+               precision: sc.precision, recall: sc.recall, f1: sc.f1,
+               vlm_run: S.vlmRun?.timestamp || null, model: S.vlmRun?.model || null };
+    })(),
   };
 }
 
@@ -858,7 +864,7 @@ async function init() {
   });
 
   $('sel-element').addEventListener('change', e => {
-    if (e.target.value) { loadElement(e.target.value); loadVlmRunHistory(F.folderName, e.target.value); }
+    if (e.target.value) loadElement(e.target.value);
   });
 
   // Load prompts into Run tab
