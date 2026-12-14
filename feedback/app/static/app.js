@@ -1330,7 +1330,7 @@ async function runEvaluate() {
     $('eval-status').textContent = `${done}/${total} passes`;
   };
 
-  for (const el of selected) {
+  try { for (const el of selected) {
     // Ensure TIFF is in server cache
     const entry = F.files[el];
     if (entry?.tiff) {
@@ -1367,9 +1367,11 @@ async function runEvaluate() {
     }
   }
 
-  btn.disabled = false; btn.textContent = 'Run selected';
+  } } finally {
+    btn.disabled = false; btn.textContent = 'Run selected';
+    $('eval-status').textContent = '';
+  }
   $('eval-progress-label').textContent = `Done — ${selected.length} element(s) evaluated.`;
-  $('eval-status').textContent = '';
   toast(`Evaluate complete: ${selected.length} element(s).`);
 }
 
