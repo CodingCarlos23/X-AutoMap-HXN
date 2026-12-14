@@ -337,6 +337,14 @@ function renderAll() {
   renderOverlay(); renderChips(); renderStats(); renderDetail(); renderList(); renderControls(); renderScore();
 }
 
+/* ───────────────────────── auto-save ───────────────────────── */
+let _saveTimer;
+function autoSave() {
+  if (!F.folderName || !F.element) return;
+  clearTimeout(_saveTimer);
+  _saveTimer = setTimeout(() => api('POST', '/api/annotations', annotationJSON()), 600);
+}
+
 /* ───────────────────────── actions ───────────────────────── */
 function select(id, scroll) {
   S.sel = S.sel === id ? null : id; renderAll();  // click same to deselect
@@ -360,13 +368,13 @@ function setVerdict(v) {
   if (!v) delete S.marks[id];
   else S.marks[id] = { ...(S.marks[id] || {}), verdict: v, reasons: v === 'bad' ? ((S.marks[id] || {}).reasons || []) : [] };
   if (v === 'good' || v === 'bad') step(1, true);
-  renderAll();
+  renderAll(); autoSave();
 }
 function deleteMiss() {
   const id = S.sel;
   for (const arr of [S.missed, S.goodCircles, S.badCircles]) {
     const i = arr.findIndex(m => m.id === id);
-    if (i >= 0) { arr.splice(i, 1); S.sel = null; renderAll(); return; }
+    if (i >= 0) { arr.splice(i, 1); S.sel = null; renderAll(); autoSave(); return; }
   }
 }
 
@@ -794,11 +802,9 @@ function bind() {
     if (lb) return toggleCmpRunList(lb.dataset.panel);
     const t = ev.target.closest('.tabs button');
     if (t) {
-      // Auto-save when leaving Review tab
-      if (!$('tab-review').hasAttribute('hidden') && t.dataset.tab !== 'review'
-          && F.folderName && F.element) {
-        api('POST', '/api/annotations', annotationJSON());
-      }
+      // Auto-save when leaving Review tab (immediate, bypass debounce)
+      if (!$('tab-review').hasAttribute('hidden') && t.dataset.tab !== 'review')
+        autoSave();
       document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b === t));
       const target = 'tab-' + t.dataset.tab;
       document.querySelectorAll('.tab').forEach(p => {
@@ -824,7 +830,7 @@ function bind() {
     const id = S.sel; if (!id) return;
     if (byId(id)) { S.marks[id] = { ...(S.marks[id] || { verdict: '' }), comment: ev.target.value }; }
     else if (missById(id)) missById(id).comment = ev.target.value;
-    renderList();
+    renderList(); autoSave();
   });
 
   // overlay: select boxes, or draw circles in missed mode
@@ -889,7 +895,7 @@ function bind() {
       m = { id: 'M' + S.nextMiss++, x1, y1, x2, y2, comment: '' };
       S.missed.push(m);
     }
-    select(m.id); $('comment').focus();
+    select(m.id); $('comment').focus(); autoSave();
   });
 
   document.addEventListener('keydown', ev => {
@@ -1204,7 +1210,7 @@ async function init() {
   });
 
   $('sel-element').addEventListener('change', e => {
-    if (e.target.value) loadElement(e.target.value);
+    if (e.target.value) { autoSave(); loadElement(e.target.value); }
   });
 
   $('load-session-input').addEventListener('change', async e => {
