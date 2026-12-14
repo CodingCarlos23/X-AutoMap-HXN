@@ -245,8 +245,12 @@ def _score_boxes(boxes, folder_name, element):
         y1, y2 = min(rect["y1"], rect["y2"]), max(rect["y1"], rect["y2"])
         return x1 <= cx <= x2 and y1 <= cy <= y2
 
-    good  = ann.get("good_circles", [])
-    bad   = ann.get("bad_circles", [])
+    def _rect(c):
+        b = c.get("box", c)   # circles are saved as {box:{x1,y1,x2,y2}} or directly
+        return b
+
+    good  = [_rect(c) for c in ann.get("good_circles", [])]
+    bad   = [_rect(c) for c in ann.get("bad_circles", [])]
     items = ann.get("items", [])
     fn    = len(ann.get("missed", []))
 
