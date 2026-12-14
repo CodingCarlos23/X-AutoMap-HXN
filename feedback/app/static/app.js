@@ -340,11 +340,7 @@ function renderAll() {
 /* ───────────────────────── auto-save ───────────────────────── */
 let _saving = false, _saveQueued = false;
 async function autoSave() {
-  if (!F.folderName || !F.element) return;
-  // Don't overwrite a real annotation with an empty state (e.g. when loading a different run)
-  const hasData = Object.keys(S.marks).length > 0
-               || S.goodCircles.length > 0 || S.badCircles.length > 0 || S.missed.length > 0;
-  if (!hasData) return;
+  if (!F.folderName || !F.element || !S.vlmRun) return;  // only save when a run is loaded
   if (_saving) { _saveQueued = true; return; }
   _saving = true; _saveQueued = false;
   try {
@@ -411,15 +407,11 @@ function loadVlmResult(result) {
 
 async function restoreAnnotationForRun(runTimestamp) {
   if (!F.folderName || !F.element) return;
-  const saved = await api('GET', `/api/annotations?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}`);
-  if (saved.status !== 200 || !saved.found) {
-    S.marks = {}; S.missed = []; S.goodCircles = []; S.badCircles = [];
-    S.nextMiss = 1; S.nextGood = 1; S.nextBad = 1;
-    S.annotationRunTs = null;
-    renderAll(); return;
-  }
+  // Fetch annotation file for this specific run
+  const saved = await api('GET',
+    `/api/annotations?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}&run=${encodeURIComponent(runTimestamp)}`);
   const toRect = m => m.x1 !== undefined ? m : { ...m, ...m.box };
-  if (saved.score?.vlm_run === runTimestamp) {
+  if (saved.status === 200 && saved.found) {
     S.missed      = (saved.missed       || []).map(toRect);
     S.goodCircles = (saved.good_circles || []).map(toRect);
     S.badCircles  = (saved.bad_circles  || []).map(toRect);
@@ -435,7 +427,7 @@ async function restoreAnnotationForRun(runTimestamp) {
   } else {
     S.marks = {}; S.missed = []; S.goodCircles = []; S.badCircles = [];
     S.nextMiss = 1; S.nextGood = 1; S.nextBad = 1;
-    S.annotationRunTs = null;
+    S.annotationRunTs = runTimestamp;  // remember which run we're on even if no saved data
   }
   renderAll();
 }

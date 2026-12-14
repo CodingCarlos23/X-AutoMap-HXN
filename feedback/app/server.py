@@ -698,12 +698,29 @@ def export_comparison(query, body):
         return 500, {"ok": False, "error": str(e)}
 
 
+def _ann_filename(element, run_ts=""):
+    """Return annotation filename: {element}_{run_ts}.json or {element}.json fallback."""
+    return f"{element}_{run_ts}.json" if run_ts else f"{element}.json"
+
+
 def load_annotations(query, body):
-    folder = query.get("folder", "")
+    folder  = query.get("folder", "")
     element = query.get("element", "")
+    run_ts  = query.get("run", "")   # optional: load annotation for a specific run
     if not folder or not element:
         return 400, {"ok": False, "error": "folder and element are required"}
-    path = ANNOTATIONS / folder / f"{element}.json"
+    path = ANNOTATIONS / folder / _ann_filename(element, run_ts)
+    # Fallback to legacy single-file for backward compat
+    if not path.exists() and run_ts:
+        path = ANNOTATIONS / folder / f"{element}.json"
+        if path.exists():
+            # Only return if it belongs to this run
+            try:
+                d = json.loads(path.read_text())
+                if d.get("score", {}).get("vlm_run", "") != run_ts:
+                    return 200, {"ok": True, "found": False}
+            except Exception:
+                return 200, {"ok": True, "found": False}
     if not path.exists():
         return 200, {"ok": True, "found": False}
     try:
@@ -720,16 +737,18 @@ def save_annotations(query, body):
     element = body.get("element", "")
     if not folder or not element:
         return 400, {"ok": False, "error": "body must contain folder_name and element"}
+    run_ts  = body.get("score", {}).get("vlm_run", "")
+    fname   = _ann_filename(element, run_ts)
     out_dir = ANNOTATIONS / folder
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"{element}.json").write_text(json.dumps(body, indent=2))
+    (out_dir / fname).write_text(json.dumps(body, indent=2))
     MEMORY.mkdir(parents=True, exist_ok=True)
-    log_line = json.dumps({"folder": folder, "element": element,
+    log_line = json.dumps({"folder": folder, "element": element, "run": run_ts,
                            "circles": len(body.get("missed", [])),
                            "verdicts": len(body.get("items", []))})
     with open(MEMORY / "feedback_log.jsonl", "a") as f:
         f.write(log_line + "\n")
-    return 200, {"ok": True, "saved": str((ANNOTATIONS / folder / f"{element}.json").relative_to(REPO))}
+    return 200, {"ok": True, "saved": str((out_dir / fname).relative_to(REPO))}
 
 
 def delete_annotations(query, body):
@@ -739,7 +758,10 @@ def delete_annotations(query, body):
     element = body.get("element", "")
     if not folder or not element:
         return 400, {"ok": False, "error": "folder_name and element required"}
-    path = ANNOTATIONS / folder / f"{element}.json"
+    run_ts = body.get("run_ts", "")
+    path   = ANNOTATIONS / folder / _ann_filename(element, run_ts)
+    if not path.exists() and not run_ts:
+        path = ANNOTATIONS / folder / f"{element}.json"  # legacy fallback
     if path.exists():
         path.unlink()
         return 200, {"ok": True, "deleted": True}
