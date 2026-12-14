@@ -338,9 +338,17 @@ function renderAll() {
 }
 
 /* ───────────────────────── auto-save ───────────────────────── */
-function autoSave() {
+let _saving = false, _saveQueued = false;
+async function autoSave() {
   if (!F.folderName || !F.element) return;
-  api('POST', '/api/annotations', annotationJSON());
+  if (_saving) { _saveQueued = true; return; }  // coalesce rapid changes
+  _saving = true; _saveQueued = false;
+  try {
+    await api('POST', '/api/annotations', annotationJSON());
+  } finally {
+    _saving = false;
+    if (_saveQueued) autoSave();  // fire one more for any changes during the save
+  }
 }
 
 /* ───────────────────────── actions ───────────────────────── */
@@ -913,7 +921,7 @@ function bind() {
         sel.selectedIndex = ev.key === 'ArrowDown'
           ? (sel.selectedIndex + 1) % n
           : (sel.selectedIndex - 1 + n) % n;
-        loadElement(sel.value);
+        autoSave().then(() => loadElement(sel.value));
         return;
       }
     }
@@ -1207,8 +1215,8 @@ async function init() {
     e.target.value = '';   // allow re-opening same folder
   });
 
-  $('sel-element').addEventListener('change', e => {
-    if (e.target.value) { autoSave(); loadElement(e.target.value); }
+  $('sel-element').addEventListener('change', async e => {
+    if (e.target.value) { await autoSave(); loadElement(e.target.value); }
   });
 
   $('load-session-input').addEventListener('change', async e => {
