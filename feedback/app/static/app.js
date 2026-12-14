@@ -341,13 +341,17 @@ function renderAll() {
 let _saving = false, _saveQueued = false;
 async function autoSave() {
   if (!F.folderName || !F.element) return;
-  if (_saving) { _saveQueued = true; return; }  // coalesce rapid changes
+  // Don't overwrite a real annotation with an empty state (e.g. when loading a different run)
+  const hasData = Object.keys(S.marks).length > 0
+               || S.goodCircles.length > 0 || S.badCircles.length > 0 || S.missed.length > 0;
+  if (!hasData) return;
+  if (_saving) { _saveQueued = true; return; }
   _saving = true; _saveQueued = false;
   try {
     await api('POST', '/api/annotations', annotationJSON());
   } finally {
     _saving = false;
-    if (_saveQueued) autoSave();  // fire one more for any changes during the save
+    if (_saveQueued) autoSave();
   }
 }
 
