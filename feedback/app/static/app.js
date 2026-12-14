@@ -35,6 +35,7 @@ const S = {
   draft: null,             // circle being drawn
   drag: null,              // circle being moved: { id, origCx, origCy, startX, startY }
   vlmRun: null,            // {timestamp, model, raw_count, boxes} from last VLM run
+  annotationRunTs: null,   // timestamp of the VLM run the saved annotation belongs to
 };
 
 /* ───────────────────────── API (server stubs) ───────────────────────── */
@@ -378,6 +379,14 @@ function loadVlmResult(result) {
     S.data.method = result.method || 'vlm:5-pass';
     S.elementsOn  = new Set([F.element]);
   }
+  // If loading a different run than the one that was annotated, clear all annotations.
+  // If loading the annotated run, keep marks + circles as they were.
+  const isAnnotatedRun = S.annotationRunTs && result.timestamp === S.annotationRunTs;
+  if (!isAnnotatedRun) {
+    S.marks = {}; S.missed = []; S.goodCircles = []; S.badCircles = [];
+    S.nextMiss = 1; S.nextGood = 1; S.nextBad = 1;
+  }
+  S.sel = null;
   toast(`VLM: ${(result.boxes || []).length} boxes loaded (from ${result.raw_count} raw).`);
   renderAll(); layoutStage();
 }
@@ -1047,6 +1056,7 @@ async function loadElement(el) {
     S.nextGood = S.goodCircles.length + 1;
     S.nextBad = S.badCircles.length + 1;
     for (const item of (saved.items || [])) S.marks[item.box_id] = { verdict: item.verdict, reasons: item.reasons || [], comment: item.comment || '' };
+    S.annotationRunTs = saved.score?.vlm_run || null;
     const total = S.missed.length + S.goodCircles.length + S.badCircles.length;
     toast(`Loaded ${total} saved circle(s) for ${el}.`);
   }
