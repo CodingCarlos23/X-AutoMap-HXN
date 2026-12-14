@@ -544,9 +544,86 @@ function applyLessons(res) {
   if ($('btn-run-baseline-mem')) $('btn-run-baseline-mem').disabled = !hasLessons;
   if ($('mem-lessons-status'))   $('mem-lessons-status').textContent = hasLessons
     ? (res.version ? res.version.slice(0, 13).replace('T', ' ') : 'loaded') : '— distill first';
-  if (res.ann_tp  !== undefined && $('mem-good-count'))   $('mem-good-count').textContent   = res.ann_tp;
-  if (res.ann_fp  !== undefined && $('mem-bad-count'))    $('mem-bad-count').textContent    = res.ann_fp;
-  if (res.ann_missed !== undefined && $('mem-missed-count')) $('mem-missed-count').textContent = res.ann_missed;
+}
+
+function fillCmpPanel(panelId, score) {
+  const panel = $(panelId); if (!panel) return;
+  panel.querySelector('.cmp-empty').hidden = true;
+  const bars = panel.querySelector('.cmp-bars');
+  bars.hidden = false;
+  panel.dataset.f1 = score.f1 != null ? (score.f1 * 100).toFixed(1) : '';
+  const fmt = v => v == null ? '—' : (v * 100).toFixed(1) + '%';
+  const bar = (label, val) => {
+    const pct = val != null ? Math.round(val * 100) : 0;
+    return `<div class="cmp-metric">
+      <div class="cmp-label"><span>${label}</span><b>${fmt(val)}</b></div>
+      <div class="cmp-bar-track"><div class="cmp-bar-fill" style="width:${pct}%"></div></div>
+    </div>`;
+  };
+  bars.innerHTML =
+    bar('Precision', score.precision) +
+    bar('Recall',    score.recall) +
+    bar('F1',        score.f1) +
+    `<div class="cmp-counts">
+      <span style="color:var(--good)">TP ${score.tp ?? '—'}</span>
+      <span style="color:var(--bad)">FP ${score.fp ?? '—'}</span>
+      <span style="color:var(--miss)">FN ${score.fn ?? '—'}</span>
+      <span class="mut">${score.boxes ?? '—'} boxes</span>
+    </div>`;
+}
+
+function comparePanels() {
+  const b = $('cmp-baseline'), m = $('cmp-memory'); if (!b || !m) return;
+  b.classList.remove('better', 'worse'); m.classList.remove('better', 'worse');
+  const bf1 = parseFloat(b.dataset.f1), mf1 = parseFloat(m.dataset.f1);
+  if (!isNaN(bf1) && !isNaN(mf1) && bf1 !== mf1) {
+    if (mf1 > bf1) { m.classList.add('better'); b.classList.add('worse'); }
+    else            { b.classList.add('better'); m.classList.add('worse'); }
+  }
+}
+
+async function runComparison(useMemory) {
+  if (!F.folderName || !F.element) { toast('Open a folder and select an element first.', true); return; }
+  const panelId = useMemory ? 'cmp-memory' : 'cmp-baseline';
+  const btnId   = useMemory ? 'btn-run-with-memory' : 'btn-run-baseline-mem';
+  const btn = $(btnId);
+  btn.disabled = true; btn.textContent = 'Running…';
+  set$('cmp-run-status', 'textContent', `Running ${useMemory ? 'with memory' : 'baseline'}…`);
+  if ($('cmp-progress')) $('cmp-progress').hidden = false;
+  if ($('cmp-progress-fill')) $('cmp-progress-fill').style.width = '0%';
+
+  let pass = 0;
+  const prog = setInterval(() => {
+    pass = Math.min(pass + 1, 4);
+    if ($('cmp-progress-fill')) $('cmp-progress-fill').style.width = `${pass / 5 * 90}%`;
+    if ($('cmp-progress-label')) $('cmp-progress-label').textContent = `Pass ${pass}/5 running…`;
+  }, 12000);
+
+  const res = await api('POST', '/api/vlm-run', {
+    folder_name: F.folderName, element: F.element, use_memory: useMemory,
+  });
+
+  clearInterval(prog);
+  if ($('cmp-progress-fill')) $('cmp-progress-fill').style.width = '100%';
+  btn.disabled = false;
+  btn.textContent = useMemory ? 'Run with memory' : 'Run baseline';
+
+  if (res.status !== 200) {
+    toast(res.error || 'Run failed', true);
+    set$('cmp-run-status', 'textContent', 'Failed.');
+    return;
+  }
+
+  if ($('cmp-progress-label')) $('cmp-progress-label').textContent = 'Done.';
+  set$('cmp-run-status', 'textContent',
+    `${useMemory ? 'Memory' : 'Baseline'} done — ${res.boxes.length} boxes`
+    + (res.score ? `  F1 ${res.score.f1 != null ? (res.score.f1 * 100).toFixed(1) + '%' : '—'}` : ''));
+
+  if (res.score) fillCmpPanel(panelId, { ...res.score, boxes: res.boxes.length });
+  else { const p = $(panelId); if (p) { p.querySelector('.cmp-empty').textContent = `${res.boxes.length} boxes — no saved annotations to score against`; } }
+
+  comparePanels();
+  loadVlmResult(res);  // also load into Review tab
 }
 
 /* ───────────────────────── events ───────────────────────── */
@@ -968,6 +1045,11 @@ async function init() {
       loadSessionFromJSON(data);
     } catch (err) { console.error('[load-session]', err); toast(`Load failed: ${err.message}`, true); }
   });
+
+  const bwm = $('btn-run-with-memory');
+  const bbl = $('btn-run-baseline-mem');
+  if (bwm) bwm.addEventListener('click', () => runComparison(true));
+  if (bbl) bbl.addEventListener('click', () => runComparison(false));
 
   // Load prompts into Run tab
   api('GET', '/api/vlm-prompts').then(res => {

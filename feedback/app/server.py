@@ -228,13 +228,55 @@ def _png_b64(img_pil):
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str):
+def _score_boxes(boxes, folder_name, element):
+    """Score VLM boxes against saved annotation circles. Returns dict or None."""
+    ann_path = ANNOTATIONS / folder_name / f"{element}.json"
+    if not ann_path.exists():
+        return None
+    try:
+        ann = json.loads(ann_path.read_text())
+    except Exception:
+        return None
+
+    def center_in_rect(box, rect):
+        cx = (box["x1"] + box["x2"]) / 2
+        cy = (box["y1"] + box["y2"]) / 2
+        x1, x2 = min(rect["x1"], rect["x2"]), max(rect["x1"], rect["x2"])
+        y1, y2 = min(rect["y1"], rect["y2"]), max(rect["y1"], rect["y2"])
+        return x1 <= cx <= x2 and y1 <= cy <= y2
+
+    good  = ann.get("good_circles", [])
+    bad   = ann.get("bad_circles", [])
+    items = ann.get("items", [])
+    fn    = len(ann.get("missed", []))
+
+    tp = (sum(1 for i in items if i.get("verdict") == "good") +
+          sum(1 for b in boxes if any(center_in_rect(b, c) for c in good)))
+    fp = (sum(1 for i in items if i.get("verdict") == "bad") +
+          sum(1 for b in boxes if any(center_in_rect(b, c) for c in bad)))
+
+    precision = tp / (tp + fp) if tp + fp > 0 else None
+    recall    = tp / (tp + fn) if tp + fn > 0 else None
+    f1 = (2 * precision * recall / (precision + recall)
+          if precision is not None and recall is not None and precision + recall > 0 else None)
+    return {"tp": tp, "fp": fp, "fn": fn,
+            "precision": precision, "recall": recall, "f1": f1}
+
+
+def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str, lessons: str = None):
     import numpy as np
     import tifffile
     from PIL import Image, ImageEnhance
 
+    def _with_memory(prompt):
+        if not lessons:
+            return prompt
+        return (f"LESSONS FROM PREVIOUS REVIEWS — apply these rules when detecting:\n"
+                f"{lessons}\n\n---\n\n{prompt}")
+
     client = _make_client()
-    print(f"[vlm] {element} — starting 5-pass detection with {CLAUDE_MODEL}", flush=True)
+    tag = "with-memory" if lessons else "baseline"
+    print(f"[vlm] {element} — starting 5-pass detection ({tag}) with {CLAUDE_MODEL}", flush=True)
 
     arr = tifffile.imread(str(tiff_path)).astype(np.float32)
     lo, hi = arr.min(), arr.max()
@@ -257,10 +299,10 @@ def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str):
 
     # Pass 1 — overview
     print(f"[vlm] {element} — Pass 1/5 overview…", flush=True)
-    prompt1 = OVERVIEW_PROMPT_TMPL.format(
+    prompt1 = _with_memory(OVERVIEW_PROMPT_TMPL.format(
         element=element, W=W, H=H,
         scale=INSPECT_SCALE, brightness=INSPECT_BRIGHTNESS,
-    )
+    ))
     raw, t, usage = _call_model(client, [_png_b64(native_img), _png_b64(insp_img)], prompt1)
     dets = _parse_detections(raw)
     call_times.append(t); total_in += usage["input_tokens"]; total_out += usage["output_tokens"]
@@ -278,11 +320,11 @@ def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str):
     for i, q in enumerate(quads, start=2):
         print(f"[vlm] {element} — Pass {i}/5 quadrant {q['label']} (offset x={q['ox']},y={q['oy']})…", flush=True)
         qh, qw = q["arr"].shape
-        prompt_q = QUADRANT_PROMPT_TMPL.format(
+        prompt_q = _with_memory(QUADRANT_PROMPT_TMPL.format(
             element=element, W=W, H=H,
             scale=INSPECT_SCALE, brightness=INSPECT_BRIGHTNESS,
             native_w=qw, native_h=qh, ox=q["ox"], oy=q["oy"],
-        )
+        ))
         raw, t, usage = _call_model(client, [_png_b64(make_insp(q["arr"]))], prompt_q)
         dets = _parse_detections(raw)
         call_times.append(t); total_in += usage["input_tokens"]; total_out += usage["output_tokens"]
@@ -315,6 +357,7 @@ def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str):
         "element":          element,
         "image_shape":      [H, W],
         "workflow":         "5-pass-bnl",
+        "method":           "5-pass-bnl-memory" if lessons else "5-pass-bnl",
         "overview_prompt":  OVERVIEW_PROMPT_TMPL,
         "quadrant_prompt":  QUADRANT_PROMPT_TMPL,
         "nms_threshold":    NMS_IOU_THRESH,
@@ -380,11 +423,12 @@ def convert_tiff(query, body):
 
 
 def vlm_run(query, body):
-    """POST /api/vlm-run  body: {folder_name, element}"""
+    """POST /api/vlm-run  body: {folder_name, element, use_memory?}"""
     if not body:
         return 400, {"ok": False, "error": "empty body"}
-    folder  = body.get("folder_name", "")
-    element = body.get("element", "")
+    folder     = body.get("folder_name", "")
+    element    = body.get("element", "")
+    use_memory = bool(body.get("use_memory", False))
     if not folder or not element:
         return 400, {"ok": False, "error": "folder_name and element required"}
 
@@ -392,15 +436,27 @@ def vlm_run(query, body):
     if not tiff_path.exists():
         return 404, {"ok": False, "error": f"Cached TIFF not found: {tiff_path.relative_to(REPO)}. Convert the TIFF first by opening the folder in the app."}
 
+    lessons = None
+    if use_memory:
+        lessons_path = MEMORY / "lessons.md"
+        if not lessons_path.exists():
+            return 400, {"ok": False, "error": "No lessons.md found — run Refine prompt first."}
+        raw = lessons_path.read_text()
+        lessons = re.sub(r'^<!--.*?-->\n?', '', raw, flags=re.DOTALL).strip()
+
     try:
-        run_data = _run_detection(tiff_path, element, folder)
+        run_data = _run_detection(tiff_path, element, folder, lessons=lessons)
+        score = _score_boxes(run_data["boxes"], folder, element)
         return 200, {
-            "ok":        True,
-            "timestamp": run_data["timestamp"],
-            "model":     run_data["model"],
-            "raw_count": run_data["raw_count"],
-            "usage":     run_data["usage"],
-            "boxes":     run_data["boxes"],
+            "ok":          True,
+            "timestamp":   run_data["timestamp"],
+            "model":       run_data["model"],
+            "method":      run_data["method"],
+            "raw_count":   run_data["raw_count"],
+            "usage":       run_data["usage"],
+            "boxes":       run_data["boxes"],
+            "use_memory":  use_memory,
+            "score":       score,
         }
     except RuntimeError as e:
         return 500, {"ok": False, "error": str(e)}
