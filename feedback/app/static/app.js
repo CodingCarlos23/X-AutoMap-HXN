@@ -572,6 +572,48 @@ function fillCmpPanel(panelId, score) {
     </div>`;
 }
 
+async function toggleCmpRunList(panelId) {
+  if (!F.folderName || !F.element) { toast('Open a folder and select an element first.', true); return; }
+  const listEl = $(panelId + '-list'); if (!listEl) return;
+  if (!listEl.hidden) { listEl.hidden = true; return; }  // toggle off
+
+  listEl.innerHTML = '<li class="mut" style="padding:6px 8px">Loading…</li>';
+  listEl.hidden = false;
+
+  const res = await api('GET', `/api/vlm-runs?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}`);
+  if (res.status !== 200 || !res.runs?.length) {
+    listEl.innerHTML = '<li class="mut" style="padding:6px 8px">No runs found.</li>'; return;
+  }
+
+  listEl.replaceChildren();
+  for (const run of res.runs) {
+    const li = document.createElement('li');
+    const ts = run.timestamp.replace('T', ' ').replace('Z', '');
+    const isMem = (run.method || '').includes('memory');
+    const f1 = run.score?.f1 != null ? ` · F1 ${(run.score.f1 * 100).toFixed(1)}%` : '';
+    const tag = isMem ? 'mem' : 'base';
+    li.innerHTML = `<span class="st good" style="font-size:10px">${esc(tag)}</span>`
+      + `<span style="flex:1;font-size:12px">${esc(ts)}</span>`
+      + `<span class="mut" style="font-size:11px">${run.count} boxes${esc(f1)}</span>`;
+    li.style.cssText = 'cursor:pointer;display:flex;gap:6px;align-items:center;padding:4px 8px';
+    li.onclick = () => { listEl.hidden = true; loadRunIntoPanel(panelId, run.file, run.score, run.count); };
+    listEl.append(li);
+  }
+}
+
+async function loadRunIntoPanel(panelId, file, cachedScore, cachedCount) {
+  if (!F.folderName || !F.element) return;
+  if (cachedScore) {
+    fillCmpPanel(panelId, { ...cachedScore, boxes: cachedCount });
+    comparePanels(); return;
+  }
+  const res = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}&file=${encodeURIComponent(file)}`);
+  if (res.status !== 200) { toast(res.error || 'Failed to load run', true); return; }
+  if (res.score) fillCmpPanel(panelId, { ...res.score, boxes: (res.boxes || []).length });
+  else { const p = $(panelId); if (p) p.querySelector('.cmp-empty').textContent = `${(res.boxes||[]).length} boxes — no annotations to score against`; }
+  comparePanels();
+}
+
 function comparePanels() {
   const b = $('cmp-baseline'), m = $('cmp-memory'); if (!b || !m) return;
   b.classList.remove('better', 'worse'); m.classList.remove('better', 'worse');
@@ -645,6 +687,8 @@ function bind() {
     if (s) { S[s.parentNode.dataset.ctl] = s.dataset.v; if (s.parentNode.dataset.ctl === 'mode') S.draft = null; renderAll(); }
     const iv = ev.target.closest('button[data-imgview]');
     if (iv) switchImageView(iv.dataset.imgview);
+    const lb = ev.target.closest('.cmp-load-btn');
+    if (lb) return toggleCmpRunList(lb.dataset.panel);
     const t = ev.target.closest('.tabs button');
     if (t) {
       document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b === t));

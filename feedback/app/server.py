@@ -480,12 +480,15 @@ def list_vlm_runs(query, body):
     for p in sorted(run_dir.glob("*.json"), reverse=True):
         try:
             d = json.loads(p.read_text())
+            sc = d.get("score") or _score_boxes(d.get("boxes", []), folder, element)
             runs.append({
                 "timestamp": d.get("timestamp", p.stem),
                 "model":     d.get("model", "?"),
+                "method":    d.get("method", "5-pass-bnl"),
                 "count":     len(d.get("boxes", [])),
                 "raw_count": d.get("raw_count", 0),
-                "file":      p.name,   # client uses GET /api/vlm-run-load to fetch boxes on demand
+                "score":     sc,
+                "file":      p.name,
             })
         except Exception:
             pass
@@ -518,7 +521,10 @@ def load_vlm_run_file(query, body):
     if not path.exists():
         return 404, {"ok": False, "error": f"run not found: {file}"}
     try:
-        return 200, {"ok": True, **json.loads(path.read_text())}
+        d = json.loads(path.read_text())
+        if not d.get("score"):
+            d["score"] = _score_boxes(d.get("boxes", []), folder, element)
+        return 200, {"ok": True, **d}
     except Exception as e:
         return 500, {"ok": False, "error": str(e)}
 
