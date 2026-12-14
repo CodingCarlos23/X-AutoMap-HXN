@@ -1030,25 +1030,32 @@ def get_compare(query, body):
 
     base = VLM_RUNS / folder / element
 
-    # ── Baseline: locked to the run that was reviewed ──────────────────────────
+    baseline_ts = query.get("baseline_ts", "")
+
+    # ── Baseline: locked to the annotated run ──────────────────────────────────
     baseline = None
-    ann_path = ANNOTATIONS / folder / f"{element}.json"
-    if ann_path.exists():
+    # Try per-run annotation file first, then legacy {element}.json
+    ann_candidates = []
+    if baseline_ts:
+        ann_candidates.append(ANNOTATIONS / folder / _ann_filename(element, baseline_ts))
+    ann_candidates.append(ANNOTATIONS / folder / f"{element}.json")
+    for ann_path in ann_candidates:
+        if not ann_path.exists():
+            continue
         try:
-            ann   = json.loads(ann_path.read_text())
-            ts    = ann.get("score", {}).get("vlm_run", "")
+            ann = json.loads(ann_path.read_text())
+            ts  = baseline_ts or ann.get("score", {}).get("vlm_run", "")
             if ts:
                 for sub in ("baseline", ""):
-                    cand = base / sub / f"{ts}_baseline.json" if sub else base / f"{ts}.json"
-                    if not cand.exists():
-                        # also try wildcard (old runs have no suffix)
-                        matches = list((base / sub if sub else base).glob(f"{ts}*.json")) if (base / sub if sub else base).exists() else []
-                        cand = matches[0] if matches else None
-                    if cand and cand.exists():
-                        baseline = _run_summary(cand, folder, element)
+                    search = base / sub if sub else base
+                    matches = list(search.glob(f"{ts}*.json")) if search.exists() else []
+                    if matches:
+                        baseline = _run_summary(matches[0], folder, element)
                         break
         except Exception:
             pass
+        if baseline:
+            break
     # fall back to latest baseline run
     if not baseline:
         for sub in ("baseline", ""):

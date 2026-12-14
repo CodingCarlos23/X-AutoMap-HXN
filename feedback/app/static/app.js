@@ -851,7 +851,8 @@ function bind() {
         updateAnnotationStatus();
         api('GET', '/api/lessons').then(applyLessons);
         if (F.folderName && F.element) {
-          api('GET', `/api/compare?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}`).then(res => {
+          const bts = S.annotationRunTs ? `&baseline_ts=${encodeURIComponent(S.annotationRunTs)}` : '';
+          api('GET', `/api/compare?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}${bts}`).then(res => {
             if (res.status !== 200) return;
             if (res.baseline?.file) loadRunIntoPanel('cmp-baseline', res.baseline.file);
             if (res.memory?.file)   loadRunIntoPanel('cmp-memory',   res.memory.file);
