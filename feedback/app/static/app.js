@@ -794,6 +794,11 @@ function bind() {
     if (lb) return toggleCmpRunList(lb.dataset.panel);
     const t = ev.target.closest('.tabs button');
     if (t) {
+      // Auto-save when leaving Review tab
+      if (!$('tab-review').hasAttribute('hidden') && t.dataset.tab !== 'review'
+          && F.folderName && F.element) {
+        api('POST', '/api/annotations', annotationJSON());
+      }
       document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b === t));
       const target = 'tab-' + t.dataset.tab;
       document.querySelectorAll('.tab').forEach(p => {
