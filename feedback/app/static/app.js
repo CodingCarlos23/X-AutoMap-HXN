@@ -1281,14 +1281,17 @@ function ensureEvalRow(el) {
     const p = document.createElement('div');
     p.id = `eval-${el}-${type}`; p.className = 'cmp-panel';
     p.innerHTML = `<div class="cmp-title" style="margin:0 0 6px">${type === 'memory' ? 'With memory' : 'Baseline'}</div>`
-      + `<div class="cmp-empty mut">— running…</div><div class="cmp-bars" hidden></div>`;
+      + `<div class="cmp-empty mut">— loading…</div><div class="cmp-bars" hidden></div>`;
     grid.append(p);
   });
   row.append(grid); results.append(row);
 }
 
 async function fillEvalPanel(panelId, el, res) {
+  const emptyEl = $(panelId)?.querySelector('.cmp-empty');
+  if (emptyEl) emptyEl.hidden = true;  // always clear placeholder
   if (res.score) fillCmpPanel(panelId, { ...res.score, boxes: (res.boxes || []).length });
+  else { const p = $(panelId); if (p) { const b = p.querySelector('.cmp-bars'); if (b) b.hidden = false; p.querySelector('.cmp-empty').textContent = `${(res.boxes||[]).length} boxes — no annotations`; p.querySelector('.cmp-empty').hidden = false; } }
   const imgRes = await api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=original`);
   const panel = $(panelId); if (!panel) return;
   let viewer = panel.querySelector('.cmp-viewer');
@@ -1309,6 +1312,66 @@ async function fillEvalPanel(panelId, el, res) {
       fill: 'transparent', stroke: CONF_COLORS[b.confidence] || '#fff',
       'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
   }
+}
+
+async function loadEvaluatePrevious() {
+  if (!F.folderName) { toast('Open a folder first.', true); return; }
+  const selected = getSelectedEvalElements();
+  if (!selected.length) { toast('Select at least one element.', true); return; }
+
+  const btn = $('btn-load-evaluate');
+  btn.disabled = true; btn.textContent = 'Loading…';
+  $('eval-results').replaceChildren();
+  $('eval-progress').hidden = false;
+  $('eval-progress-fill').style.width = '0%';
+
+  let done = 0;
+  try {
+    for (const el of selected) {
+      $('eval-progress-label').textContent = `${el} — finding runs…`;
+      $('eval-status').textContent = `${el}`;
+
+      const cmp = await api('GET',
+        `/api/compare?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}`);
+      if (cmp.status !== 200) continue;
+
+      ensureEvalRow(el);
+
+      if (cmp.baseline?.file) {
+        const r = await api('GET',
+          `/api/vlm-run-load?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&file=${encodeURIComponent(cmp.baseline.file)}`);
+        if (r.status === 200) await fillEvalPanel(`eval-${el}-baseline`, el, r);
+        else { const p = $(`eval-${el}-baseline`); if (p) p.querySelector('.cmp-empty').textContent = 'No baseline run found'; }
+      } else { const p = $(`eval-${el}-baseline`); if (p) p.querySelector('.cmp-empty').textContent = 'No baseline run found'; }
+
+      if (cmp.memory?.file) {
+        const r = await api('GET',
+          `/api/vlm-run-load?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&file=${encodeURIComponent(cmp.memory.file)}`);
+        if (r.status === 200) await fillEvalPanel(`eval-${el}-memory`, el, r);
+        else { const p = $(`eval-${el}-memory`); if (p) p.querySelector('.cmp-empty').textContent = 'No memory run found'; }
+      } else { const p = $(`eval-${el}-memory`); if (p) p.querySelector('.cmp-empty').textContent = 'No memory run found'; }
+
+      // Highlight better F1
+      const bp = $(`eval-${el}-baseline`), mp = $(`eval-${el}-memory`);
+      if (bp && mp) {
+        const bf1 = parseFloat(bp.dataset.f1), mf1 = parseFloat(mp.dataset.f1);
+        bp.classList.remove('better','worse'); mp.classList.remove('better','worse');
+        if (!isNaN(bf1) && !isNaN(mf1) && bf1 !== mf1) {
+          if (mf1 > bf1) { mp.classList.add('better'); bp.classList.add('worse'); }
+          else            { bp.classList.add('better'); mp.classList.add('worse'); }
+        }
+      }
+
+      done++;
+      $('eval-progress-fill').style.width = `${done / selected.length * 100}%`;
+    }
+  } catch(e) {
+    console.error('[load-evaluate]', e);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Load previous';
+    $('eval-status').textContent = '';
+  }
+  $('eval-progress-label').textContent = `Loaded ${done} element(s).`;
 }
 
 async function runEvaluate() {
@@ -1411,6 +1474,8 @@ async function init() {
 
   const bev = $('btn-run-evaluate');
   if (bev) bev.addEventListener('click', runEvaluate);
+  const blv = $('btn-load-evaluate');
+  if (blv) blv.addEventListener('click', loadEvaluatePrevious);
   const bsa = $('eval-sel-all');
   if (bsa) bsa.addEventListener('click', () => document.querySelectorAll('.eval-checkbox').forEach(cb => cb.checked = true));
   const bsn = $('eval-sel-none');
