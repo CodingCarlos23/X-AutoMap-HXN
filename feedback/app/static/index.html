@@ -163,61 +163,61 @@
 </main>
 
 <!-- ───────────────────────────── Memory ───────────────────────────── -->
-<main id=”tab-memory” class=”tab two” hidden>
+<main id="tab-memory" class="tab two" hidden>
 
   <!-- col 1 row 1 -->
-  <section class=”card”>
+  <section class="card">
     <h3>Annotations</h3>
-    <p class=”mut”>Ground-truth boxes for the current element. Save before running VLM with memory.</p>
-    <div class=”kv” id=”ann-status”>
-      <span>Folder</span><span id=”ann-folder” class=”mut”>—</span>
-      <span>Element</span><span id=”ann-element” class=”mut”>—</span>
-      <span>Circles saved</span><span id=”ann-count” class=”mut”>—</span>
+    <p class="mut">Ground-truth boxes for the current element. Save before running VLM with memory.</p>
+    <div class="kv" id="ann-status">
+      <span>Folder</span><span id="ann-folder" class="mut">—</span>
+      <span>Element</span><span id="ann-element" class="mut">—</span>
+      <span>Circles saved</span><span id="ann-count" class="mut">—</span>
     </div>
-    <div class=”row”>
-      <button class=”primary” data-act=”save”>Save annotations</button>
-      <button data-act=”reset-annotations” class=”warn-btn”>Reset</button>
+    <div class="row">
+      <button class="primary" data-act="save">Save annotations</button>
+      <button data-act="reset-annotations" class="warn-btn">Reset</button>
     </div>
   </section>
 
   <!-- col 2 row 1 -->
-  <section class=”card”>
-    <h3>lessons.md <span class=”mut” id=”lessons-version”>— no version yet</span></h3>
-    <p class=”mut”>Rules distilled from every review session. Injected into the next “with memory” run.</p>
-    <pre class=”lessons” id=”lessons”>No lessons yet. Save annotations and click “Distill lessons”.</pre>
-    <div class=”row”>
-      <button class=”primary” data-act=”distill”>Distill lessons</button>
-      <button data-act=”lessons-reload”>Reload</button>
+  <section class="card">
+    <h3>lessons.md <span class="mut" id="lessons-version">— no version yet</span></h3>
+    <p class="mut">Rules distilled from every review session. Injected into the next "with memory" run.</p>
+    <pre class="lessons" id="lessons">No lessons yet. Save annotations and click "Distill lessons".</pre>
+    <div class="row">
+      <button class="primary" data-act="refinement">Refine prompt</button>
+      <button data-act="lessons-reload">Reload</button>
     </div>
   </section>
 
   <!-- col 1 row 2 -->
-  <section class=”card”>
+  <section class="card">
     <h3>Run VLM with Memory</h3>
-    <p class=”mut”>Re-runs the 5-pass detection injecting <code>lessons.md</code> and example crops into the prompt.</p>
-    <div class=”kv” style=”margin-top:8px”>
-      <span>Lessons</span><span id=”mem-lessons-status” class=”mut”>— distill first</span>
-      <span>Good crops</span><span id=”mem-good-count” class=”mut”>0</span>
-      <span>Bad crops</span><span id=”mem-bad-count” class=”mut”>0</span>
-      <span>Missed crops</span><span id=”mem-missed-count” class=”mut”>0</span>
+    <p class="mut">Re-runs the 5-pass detection injecting <code>lessons.md</code> and example crops into the prompt.</p>
+    <div class="kv" style="margin-top:8px">
+      <span>Lessons</span><span id="mem-lessons-status" class="mut">— distill first</span>
+      <span>Good crops</span><span id="mem-good-count" class="mut">0</span>
+      <span>Bad crops</span><span id="mem-bad-count" class="mut">0</span>
+      <span>Missed crops</span><span id="mem-missed-count" class="mut">0</span>
     </div>
-    <div class=”crops” id=”mem-crops-preview” style=”margin-top:8px”>
-      <span class=”mut”>Save annotations + distill lessons to generate example crops.</span>
+    <div class="crops" id="mem-crops-preview" style="margin-top:8px">
+      <span class="mut">Save annotations + distill lessons to generate example crops.</span>
     </div>
-    <div class=”row” style=”margin-top:10px”>
-      <button class=”primary” id=”btn-run-with-memory” disabled>Run VLM with Memory</button>
-      <button id=”btn-run-baseline-mem” disabled>Baseline (no memory)</button>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="btn-run-with-memory" disabled>Run VLM with Memory</button>
+      <button id="btn-run-baseline-mem" disabled>Baseline (no memory)</button>
     </div>
-    <p class=”mut” style=”font-size:12px;margin:6px 0 0”>Results tagged “with memory” appear in the Run tab history.</p>
+    <p class="mut" style="font-size:12px;margin:6px 0 0">Results tagged "with memory" appear in the Run tab history.</p>
   </section>
 
   <!-- col 2 row 2 -->
-  <section class=”card”>
+  <section class="card">
     <h3>Feedback log</h3>
-    <p class=”mut”>Every saved annotation, append-only (<code>feedback/memory/feedback_log.jsonl</code>).</p>
-    <div class=”stats” id=”log-stats”><div><b>—</b><span>items</span></div><div><b>—</b><span>sessions</span></div></div>
-    <h3 style=”margin-top:12px”>Lesson versions</h3>
-    <ul class=”marks” id=”lesson-versions”><li class=”mut”>None yet.</li></ul>
+    <p class="mut">Every saved annotation, append-only (<code>feedback/memory/feedback_log.jsonl</code>).</p>
+    <div class="stats" id="log-stats"><div><b>—</b><span>items</span></div><div><b>—</b><span>sessions</span></div></div>
+    <h3 style="margin-top:12px">Lesson versions</h3>
+    <ul class="marks" id="lesson-versions"><li class="mut">None yet.</li></ul>
   </section>
 
 </main>

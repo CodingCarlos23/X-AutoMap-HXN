@@ -443,8 +443,19 @@ const ACTIONS = {
   help: () => modal('Keyboard shortcuts', '<table>' + SHORTCUTS.map(([k, d]) =>
     `<tr><td>${k.split(' / ').map(x => `<kbd>${esc(x)}</kbd>`).join(' / ')}</td><td>${esc(d)}</td></tr>`).join('') + '</table>'),
   'modal-close': () => { $('modal').hidden = true; },
-  distill: async () => report(await api('POST', '/api/lessons/distill', {}), 'Lessons updated.'),
-  'lessons-reload': async () => report(await api('GET', '/api/lessons'), 'Reloaded.'),
+  refinement: async () => {
+    const btn = document.querySelector('[data-act="refinement"]');
+    if (btn) { btn.disabled = true; btn.textContent = 'Refining…'; }
+    const res = await api('POST', '/api/lessons/refinement', {});
+    if (btn) { btn.disabled = false; btn.textContent = 'Refine prompt'; }
+    report(res, 'Prompt refined.');
+    applyLessons(res);
+  },
+  'lessons-reload': async () => {
+    const res = await api('GET', '/api/lessons');
+    report(res, 'Reloaded.');
+    applyLessons(res);
+  },
   evaluate: async () => report(await api('POST', '/api/evaluate', {}), 'Scored.'),
   'run-vlm': async () => {
     if (!F.folderName || !F.element) { toast('Open a folder and select an element first.', true); return; }
@@ -501,6 +512,43 @@ const ACTIONS = {
   },
 };
 
+/* ───────────────────────── memory tab ───────────────────────── */
+function set$(id, prop, val) { const el = $(id); if (el) el[prop] = val; }
+function applyLessons(res) {
+  if (!res || res.status === 0) return;
+  if (res.content) {
+    set$('lessons', 'textContent', res.content);
+    const short = res.version ? res.version.slice(0, 13).replace('T', ' ') : 'loaded';
+    set$('lessons-version', 'textContent', `— ${short}`);
+  } else if (res.status === 200 && !res.found) {
+    set$('lessons', 'textContent', 'No lessons yet. Save annotations and click "Refine prompt".');
+    set$('lessons-version', 'textContent', '— no version yet');
+  }
+  if (res.log_items !== undefined) {
+    set$('log-stats', 'innerHTML',
+      `<div><b>${res.log_items}</b><span>items</span></div>` +
+      `<div><b>${res.log_sessions}</b><span>sessions</span></div>`);
+  }
+  if (res.versions) {
+    const ul = $('lesson-versions'); if (!ul) return; ul.replaceChildren();
+    if (!res.versions.length) { ul.innerHTML = '<li class="mut">None yet.</li>'; }
+    else for (const v of res.versions) {
+      const li = document.createElement('li');
+      const ts = v.timestamp.replace('T', ' ').replace('Z', '');
+      li.innerHTML = `<span class="st good">▶</span><b>${esc(ts)}</b>`;
+      ul.append(li);
+    }
+  }
+  const hasLessons = !!(res.content);
+  if ($('btn-run-with-memory'))  $('btn-run-with-memory').disabled  = !hasLessons;
+  if ($('btn-run-baseline-mem')) $('btn-run-baseline-mem').disabled = !hasLessons;
+  if ($('mem-lessons-status'))   $('mem-lessons-status').textContent = hasLessons
+    ? (res.version ? res.version.slice(0, 13).replace('T', ' ') : 'loaded') : '— distill first';
+  if (res.ann_tp  !== undefined && $('mem-good-count'))   $('mem-good-count').textContent   = res.ann_tp;
+  if (res.ann_fp  !== undefined && $('mem-bad-count'))    $('mem-bad-count').textContent    = res.ann_fp;
+  if (res.ann_missed !== undefined && $('mem-missed-count')) $('mem-missed-count').textContent = res.ann_missed;
+}
+
 /* ───────────────────────── events ───────────────────────── */
 function bind() {
   document.addEventListener('click', ev => {
@@ -513,8 +561,12 @@ function bind() {
     const t = ev.target.closest('.tabs button');
     if (t) {
       document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b === t));
-      document.querySelectorAll('.tab').forEach(p => p.hidden = p.id !== 'tab-' + t.dataset.tab);
+      const target = 'tab-' + t.dataset.tab;
+      document.querySelectorAll('.tab').forEach(p => {
+        if (p.id === target) p.removeAttribute('hidden'); else p.setAttribute('hidden', '');
+      });
       if (t.dataset.tab === 'review') layoutStage();
+      if (t.dataset.tab === 'memory') { updateAnnotationStatus(); api('GET', '/api/lessons').then(applyLessons); }
     }
     if (ev.target === $('modal')) $('modal').hidden = true;
   });
@@ -809,10 +861,11 @@ function updateViewToggle() {
 }
 
 function updateAnnotationStatus() {
-  $('ann-folder').textContent = F.folderName || '—';
-  $('ann-element').textContent = F.element || '—';
+  const fe = $('ann-folder'), ee = $('ann-element'), ce = $('ann-count');
+  if (fe) fe.textContent = F.folderName || '—';
+  if (ee) ee.textContent = F.element || '—';
   const totalC = S.goodCircles.length + S.badCircles.length + S.missed.length;
-  $('ann-count').textContent = totalC ? `${totalC} (${S.goodCircles.length}✓ ${S.badCircles.length}✗ ${S.missed.length}◯)` : '0';
+  if (ce) ce.textContent = totalC ? `${totalC} (${S.goodCircles.length}✓ ${S.badCircles.length}✗ ${S.missed.length}◯)` : '0';
 }
 
 /* ── file reading helpers ── */
@@ -907,10 +960,13 @@ async function init() {
   $('load-session-input').addEventListener('change', async e => {
     const f = e.target.files[0]; if (!f) return;
     e.target.value = '';
+    let data;
     try {
-      const text = await f.text();
-      loadSessionFromJSON(JSON.parse(text));
-    } catch (err) { toast(`Could not parse session file: ${err.message}`, true); }
+      data = JSON.parse(await f.text());
+    } catch (err) { toast(`Invalid JSON: ${err.message}`, true); return; }
+    try {
+      loadSessionFromJSON(data);
+    } catch (err) { console.error('[load-session]', err); toast(`Load failed: ${err.message}`, true); }
   });
 
   // Load prompts into Run tab

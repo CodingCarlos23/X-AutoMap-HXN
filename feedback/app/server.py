@@ -20,6 +20,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -689,12 +690,187 @@ def load_run(query, body):
                  "image": image_b64, "elements": list(elements_dict.keys()), "boxes": boxes}
 
 
+def _scan_annotations():
+    """Return (files, counts) across all saved annotation JSONs."""
+    files, tp, fp, fn_missed = [], 0, 0, 0
+    for path in sorted(ANNOTATIONS.glob("**/*.json")):
+        try:
+            d = json.loads(path.read_text())
+        except Exception:
+            continue
+        files.append((path, d))
+        for item in d.get("items", []):
+            if item.get("verdict") == "good":  tp += 1
+            elif item.get("verdict") == "bad": fp += 1
+        fn_missed += len(d.get("missed", []))
+        tp += len(d.get("good_circles", []))
+        fp += len(d.get("bad_circles", []))
+    return files, tp, fp, fn_missed
+
+
 def get_lessons(query, body):
-    return todo("read lessons.md")
+    """GET /api/lessons — current lessons.md + log stats + version list + annotation counts."""
+    lessons_path = MEMORY / "lessons.md"
+    raw = lessons_path.read_text() if lessons_path.exists() else None
+
+    version = None
+    content = None
+    if raw:
+        m = re.search(r'<!-- version: (\S+)', raw)
+        version = m.group(1) if m else None
+        content = re.sub(r'^<!--.*?-->\n?', '', raw, flags=re.DOTALL).strip()
+
+    log_items = log_sessions = 0
+    log_path = MEMORY / "feedback_log.jsonl"
+    if log_path.exists():
+        lines = [l for l in log_path.read_text().splitlines() if l.strip()]
+        log_sessions = len(lines)
+        for l in lines:
+            try:
+                d = json.loads(l)
+                log_items += d.get("verdicts", 0) + d.get("circles", 0)
+            except Exception:
+                pass
+
+    versions_dir = MEMORY / "versions"
+    versions = []
+    if versions_dir.exists():
+        for p in sorted(versions_dir.glob("lessons_*.md"), reverse=True):
+            versions.append({"timestamp": p.stem.replace("lessons_", ""), "file": p.name})
+
+    _, ann_tp, ann_fp, ann_missed = _scan_annotations()
+
+    return 200, {
+        "ok": True,
+        "found": content is not None,
+        "content": content,
+        "version": version,
+        "log_items": log_items,
+        "log_sessions": log_sessions,
+        "versions": versions,
+        "ann_tp": ann_tp,
+        "ann_fp": ann_fp,
+        "ann_missed": ann_missed,
+    }
 
 
-def distill_lessons(query, body):
-    return todo("distill lessons with an LLM")
+def refine_prompt(query, body):
+    """POST /api/lessons/refinement — summarise all annotations, call Claude, write lessons.md."""
+    files, total_tp, total_fp, total_missed = _scan_annotations()
+    if not files:
+        return 400, {"ok": False, "error": "No saved annotations found. Review and save some first."}
+
+    lines = []
+    for path, d in files:
+        folder  = d.get("folder_name", path.parent.name)
+        element = d.get("element", "?")
+        sc      = d.get("score", {})
+        shape   = d.get("image_shape", [150, 150])
+        H, W    = shape[0], shape[1]
+
+        f1_str = f"{sc['f1']:.2f}" if sc.get("f1") is not None else "?"
+        p_str  = f"{sc['precision']:.2f}" if sc.get("precision") is not None else "?"
+        r_str  = f"{sc['recall']:.2f}" if sc.get("recall") is not None else "?"
+        lines.append(f"\n### {folder} / {element}  F1={f1_str} P={p_str} R={r_str}")
+
+        bad_items  = [i for i in d.get("items", []) if i.get("verdict") == "bad"]
+        good_noted = [i for i in d.get("items", []) if i.get("verdict") == "good" and i.get("comment")]
+        missed     = d.get("missed", [])
+
+        if bad_items:
+            lines.append(f"False positives ({len(bad_items)}):")
+            for item in bad_items:
+                b   = item.get("box", {})
+                wpx = round((b.get("x2", 0) - b.get("x1", 0)) * W)
+                hpx = round((b.get("y2", 0) - b.get("y1", 0)) * H)
+                rsn = ", ".join(item.get("reasons", [])) or "—"
+                row = f"  - {element} {item.get('box_id','')} conf={item.get('confidence','?')} {wpx}×{hpx}px [{rsn}]"
+                if item.get("comment"):
+                    row += f'  "{item["comment"]}"'
+                lines.append(row)
+
+        if good_noted:
+            lines.append(f"True positives with notes ({len(good_noted)}):")
+            for item in good_noted:
+                b   = item.get("box", {})
+                wpx = round((b.get("x2", 0) - b.get("x1", 0)) * W)
+                hpx = round((b.get("y2", 0) - b.get("y1", 0)) * H)
+                lines.append(f"  - {element} conf={item.get('confidence','?')} {wpx}×{hpx}px  \"{item['comment']}\"")
+
+        if missed:
+            lines.append(f"Missed particles ({len(missed)}):")
+            for m in missed:
+                b   = m.get("box", {})
+                wpx = round((b.get("x2", 0) - b.get("x1", 0)) * W)
+                hpx = round((b.get("y2", 0) - b.get("y1", 0)) * H)
+                el  = m.get("element") or element
+                row = f"  - {el} ≈{wpx}×{hpx}px"
+                if m.get("comment"):
+                    row += f'  "{m["comment"]}"'
+                lines.append(row)
+
+    summary = "\n".join(lines)
+
+    prompt = f"""You are analysing human feedback on a VLM (vision-language model) that detects particles in XRF (X-ray fluorescence) scans.
+
+The reviewer looked at VLM bounding boxes and labelled each:
+  good  = true positive (real particle correctly detected)
+  bad   = false positive (noise or error), with reasons and free-text comment
+  missed = real particle the VLM failed to detect
+
+FEEDBACK DATA  ({total_tp} TP · {total_fp} FP · {total_missed} missed  across {len(files)} element scans):
+{summary}
+
+Write a concise `lessons.md` the VLM can use in its next detection run.
+
+Use this exact structure:
+
+# Detection Lessons
+
+## What to detect (true positives)
+- One rule per bullet. Element-specific where the data supports it.
+
+## What to reject (false positives)
+- One rule per bullet. Cite size / confidence / element from the data.
+
+## What gets missed
+- One rule per bullet. Patterns of particles consistently skipped.
+
+## Confidence calibration
+- One rule per bullet. When low / medium / high confidence correlates with accuracy.
+
+Rules must be specific and grounded in the data above. Each rule = one sentence. 20 rules maximum total."""
+
+    try:
+        client = _make_client()
+        response = client.messages.create(
+            model=CLAUDE_MODEL, max_tokens=2048,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        content = next((b.text for b in response.content if b.type == "text"), "")
+    except Exception as e:
+        return 500, {"ok": False, "error": f"LLM call failed: {e}"}
+
+    MEMORY.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    header  = f"<!-- version: {ts} tp:{total_tp} fp:{total_fp} missed:{total_missed} files:{len(files)} -->\n"
+    on_disk = header + content
+
+    (MEMORY / "lessons.md").write_text(on_disk)
+    versions_dir = MEMORY / "versions"
+    versions_dir.mkdir(exist_ok=True)
+    (versions_dir / f"lessons_{ts}.md").write_text(on_disk)
+    print(f"[refinement] wrote lessons.md v{ts}  ({total_tp} TP, {total_fp} FP, {total_missed} missed, {len(files)} files)", flush=True)
+
+    return 200, {
+        "ok": True,
+        "content": content,
+        "version": ts,
+        "ann_count": len(files),
+        "ann_tp": total_tp,
+        "ann_fp": total_fp,
+        "ann_missed": total_missed,
+    }
 
 
 def evaluate(query, body):
@@ -715,7 +891,7 @@ ROUTES = {
     ("GET",  "/api/vlm-prompts"):        get_vlm_prompts,
     ("POST", "/api/export"):             export_comparison,
     ("GET",  "/api/lessons"):            get_lessons,
-    ("POST", "/api/lessons/distill"):    distill_lessons,
+    ("POST", "/api/lessons/refinement"): refine_prompt,
     ("POST", "/api/evaluate"):           evaluate,
 }
 
