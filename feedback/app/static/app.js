@@ -1367,7 +1367,7 @@ async function runEvaluate() {
     }
   }
 
-  } } finally {
+  } catch(e) { console.error('[evaluate]', e); } finally {
     btn.disabled = false; btn.textContent = 'Run selected';
     $('eval-status').textContent = '';
   }
