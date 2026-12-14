@@ -173,6 +173,15 @@ details summary { cursor: pointer; color: var(--blue-60); font-size: 13px; paddi
 .tbl th, .tbl td { border-bottom: 1px solid var(--border); padding: 6px 10px; text-align: left; }
 .tbl th { color: var(--gray-60); background: var(--blue-5); }
 
+/* ── evaluate tab ── */
+.eval-row { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.eval-row-header { padding: 8px 14px; background: var(--blue-5); border-bottom: 1px solid var(--border); font-size: 13.5px; }
+.eval-panels-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+.eval-panels-grid .cmp-panel { border: none; border-right: 1px solid var(--border); border-radius: 0; padding: 10px 12px; }
+.eval-panels-grid .cmp-panel:last-child { border-right: none; }
+.eval-checklist { display: flex; flex-wrap: wrap; gap: 4px 0; margin-top: 4px; }
+.eval-checklist label { display:inline-flex;align-items:center;gap:5px;padding:3px 10px 3px 0;cursor:pointer;font-size:13px; }
+
 /* ── modal / toast / tooltip ── */
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 20; }
 .modal-box { background: var(--surface); border-radius: 8px; width: min(760px, 92vw); max-height: 86vh; display: flex; flex-direction: column; }

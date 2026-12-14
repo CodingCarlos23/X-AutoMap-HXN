@@ -1041,11 +1041,12 @@ async function handleFolderPick(files) {
   const elements = Object.keys(F.files).sort();
   if (!elements.length) { toast('No TIFF or PNG files found in this folder.', true); return; }
 
-  // Populate element dropdown
+  // Populate element dropdown + eval checklist
   const sel = $('sel-element');
   sel.replaceChildren();
   for (const el of elements) sel.append(new Option(el, el));
   $('lbl-element').hidden = false;
+  populateEvalElements();
 
   $('data-badge').textContent = F.folderName || 'folder';
   $('data-badge').title = `${elements.length} elements · ${blobsJson ? 'boxes loaded' : 'no detection JSON'}`;
@@ -1248,6 +1249,130 @@ function loadSessionFromJSON(data) {
   renderAll(); updateAnnotationStatus();
 }
 
+/* ───────────────────────── evaluate tab ───────────────────────── */
+function populateEvalElements() {
+  const container = $('eval-element-list'); if (!container) return;
+  const elements = Object.keys(F.files).sort();
+  if (!elements.length) { container.innerHTML = '<span class="mut">Open a folder first.</span>'; return; }
+  container.className = 'eval-checklist';
+  container.replaceChildren();
+  for (const el of elements) {
+    const label = document.createElement('label');
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = el; cb.checked = true; cb.className = 'eval-checkbox';
+    const dot = document.createElement('i');
+    dot.style.cssText = `width:9px;height:9px;border-radius:2px;display:inline-block;background:${ELEMENT_COLORS[el] || '#999'}`;
+    label.append(cb, dot, document.createTextNode(' ' + el));
+    container.append(label);
+  }
+}
+
+function getSelectedEvalElements() {
+  return [...document.querySelectorAll('.eval-checkbox:checked')].map(cb => cb.value);
+}
+
+function ensureEvalRow(el) {
+  const results = $('eval-results'); if (!results) return;
+  if ($(`eval-row-${el}`)) return;
+  const row = document.createElement('div'); row.id = `eval-row-${el}`; row.className = 'eval-row';
+  const color = ELEMENT_COLORS[el] || '#999';
+  row.innerHTML = `<div class="eval-row-header"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${color};margin-right:6px"></i><b>${esc(el)}</b></div>`;
+  const grid = document.createElement('div'); grid.className = 'eval-panels-grid';
+  ['baseline','memory'].forEach(type => {
+    const p = document.createElement('div');
+    p.id = `eval-${el}-${type}`; p.className = 'cmp-panel';
+    p.innerHTML = `<div class="cmp-title" style="margin:0 0 6px">${type === 'memory' ? 'With memory' : 'Baseline'}</div>`
+      + `<div class="cmp-empty mut">— running…</div><div class="cmp-bars" hidden></div>`;
+    grid.append(p);
+  });
+  row.append(grid); results.append(row);
+}
+
+async function fillEvalPanel(panelId, el, res) {
+  if (res.score) fillCmpPanel(panelId, { ...res.score, boxes: (res.boxes || []).length });
+  const imgRes = await api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=original`);
+  const panel = $(panelId); if (!panel) return;
+  let viewer = panel.querySelector('.cmp-viewer');
+  if (!viewer) {
+    viewer = document.createElement('div'); viewer.className = 'cmp-viewer';
+    const stage = document.createElement('div'); stage.className = 'cmp-stage';
+    const img = document.createElement('img'); img.className = 'cmp-img'; img.alt = '';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'cmp-svg'); svg.setAttribute('viewBox', '0 0 1 1');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    stage.append(img, svg); viewer.append(stage);
+    panel.insertBefore(viewer, panel.querySelector('.cmp-bars'));
+  }
+  if (imgRes.status === 200) viewer.querySelector('.cmp-img').src = imgRes.image;
+  const svg = viewer.querySelector('.cmp-svg'); svg.replaceChildren();
+  for (const b of (res.boxes || [])) {
+    svg.append(svgEl('rect', { x: b.x1, y: b.y1, width: b.x2-b.x1, height: b.y2-b.y1,
+      fill: 'transparent', stroke: CONF_COLORS[b.confidence] || '#fff',
+      'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
+  }
+}
+
+async function runEvaluate() {
+  if (!F.folderName) { toast('Open a folder first.', true); return; }
+  const selected = getSelectedEvalElements();
+  if (!selected.length) { toast('Select at least one element.', true); return; }
+
+  const btn = $('btn-run-evaluate');
+  btn.disabled = true; btn.textContent = 'Running…';
+  $('eval-results').replaceChildren();
+  $('eval-progress').hidden = false;
+  $('eval-progress-fill').style.width = '0%';
+
+  const total = selected.length * 2; let done = 0;
+  const prog = (label) => {
+    done++;
+    $('eval-progress-fill').style.width = `${done / total * 100}%`;
+    $('eval-progress-label').textContent = label;
+    $('eval-status').textContent = `${done}/${total} passes`;
+  };
+
+  for (const el of selected) {
+    // Ensure TIFF is in server cache
+    const entry = F.files[el];
+    if (entry?.tiff) {
+      $('eval-progress-label').textContent = `${el} — converting TIFF…`;
+      const b64 = await readFileAsBase64(entry.tiff);
+      await api('POST', '/api/convert-tiff', { data: b64, element: el, folder: F.folderName });
+    }
+
+    ensureEvalRow(el);
+
+    // Baseline
+    $('eval-progress-label').textContent = `${el} — baseline (5 passes)…`;
+    const baseRes = await api('POST', '/api/vlm-run', { folder_name: F.folderName, element: el, use_memory: false });
+    if (baseRes.status === 200) { await fillEvalPanel(`eval-${el}-baseline`, el, baseRes); }
+    else { const p = $(`eval-${el}-baseline`); if (p) p.querySelector('.cmp-empty').textContent = baseRes.error || 'Failed'; }
+    prog(`${el} baseline — ${(baseRes.boxes||[]).length} boxes`);
+
+    // Memory
+    $('eval-progress-label').textContent = `${el} — with memory (5 passes)…`;
+    const memRes = await api('POST', '/api/vlm-run', { folder_name: F.folderName, element: el, use_memory: true });
+    if (memRes.status === 200) { await fillEvalPanel(`eval-${el}-memory`, el, memRes); }
+    else { const p = $(`eval-${el}-memory`); if (p) p.querySelector('.cmp-empty').textContent = memRes.error || 'Failed'; }
+    prog(`${el} memory — ${(memRes.boxes||[]).length} boxes`);
+
+    // Highlight better F1
+    const bp = $(`eval-${el}-baseline`), mp = $(`eval-${el}-memory`);
+    if (bp && mp) {
+      const bf1 = parseFloat(bp.dataset.f1), mf1 = parseFloat(mp.dataset.f1);
+      bp.classList.remove('better','worse'); mp.classList.remove('better','worse');
+      if (!isNaN(bf1) && !isNaN(mf1) && bf1 !== mf1) {
+        if (mf1 > bf1) { mp.classList.add('better'); bp.classList.add('worse'); }
+        else            { bp.classList.add('better'); mp.classList.add('worse'); }
+      }
+    }
+  }
+
+  btn.disabled = false; btn.textContent = 'Run selected';
+  $('eval-progress-label').textContent = `Done — ${selected.length} element(s) evaluated.`;
+  $('eval-status').textContent = '';
+  toast(`Evaluate complete: ${selected.length} element(s).`);
+}
+
 /* ───────────────────────── start ───────────────────────── */
 async function init() {
   S.data = makeDemo();
@@ -1258,7 +1383,7 @@ async function init() {
   $('folder-input').addEventListener('change', e => {
     const files = Array.from(e.target.files);
     if (files.length) handleFolderPick(files);
-    e.target.value = '';   // allow re-opening same folder
+    e.target.value = '';
   });
 
   $('sel-element').addEventListener('change', async e => {
@@ -1281,6 +1406,13 @@ async function init() {
   const bbl = $('btn-run-baseline-mem');
   if (bwm) bwm.addEventListener('click', () => runComparison(true));
   if (bbl) bbl.addEventListener('click', () => runComparison(false));
+
+  const bev = $('btn-run-evaluate');
+  if (bev) bev.addEventListener('click', runEvaluate);
+  const bsa = $('eval-sel-all');
+  if (bsa) bsa.addEventListener('click', () => document.querySelectorAll('.eval-checkbox').forEach(cb => cb.checked = true));
+  const bsn = $('eval-sel-none');
+  if (bsn) bsn.addEventListener('click', () => document.querySelectorAll('.eval-checkbox').forEach(cb => cb.checked = false));
 
   // Load prompts into Run tab
   api('GET', '/api/vlm-prompts').then(res => {

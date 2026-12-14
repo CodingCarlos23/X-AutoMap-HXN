@@ -226,20 +226,37 @@
 </main>
 
 <!-- ───────────────────────────── Evaluate ───────────────────────────── -->
-<main id="tab-evaluate" class="tab" hidden>
-  <section class="card">
-    <h3>Did memory help?</h3>
-    <p class="mut">Run the next sample twice — with and without <code>lessons.md</code> — annotate it here, then score both runs
-      against your annotations.</p>
-    <table class="tbl">
-      <thead><tr><th>Run</th><th>Memory version</th><th>Boxes</th><th>Precision</th><th>Recall</th><th>F1</th></tr></thead>
-      <tbody>
-        <tr><td>Without memory (control)</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
-        <tr><td>With memory</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
-      </tbody>
-    </table>
-    <div class="row"><button class="primary" data-act="evaluate">Score runs</button></div>
-  </section>
+<main id="tab-evaluate" class="tab" hidden style="overflow:auto">
+
+  <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:14px;align-items:start">
+
+    <section class="card">
+      <h3>Elements</h3>
+      <p class="mut">Select elements to run baseline + memory comparison.</p>
+      <div id="eval-element-list"><span class="mut">Open a folder first.</span></div>
+      <div class="row" style="margin-top:8px">
+        <button id="eval-sel-all">All</button>
+        <button id="eval-sel-none">None</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Run comparison</h3>
+      <p class="mut">Runs the full 5-pass VLM (baseline then with memory) for every selected element and scores each against saved annotations.</p>
+      <div class="row">
+        <button class="primary" id="btn-run-evaluate">Run selected</button>
+        <span id="eval-status" class="mut"></span>
+      </div>
+      <div id="eval-progress" hidden style="margin-top:10px">
+        <div class="bar"><i id="eval-progress-fill" style="width:0%"></i></div>
+        <p class="mut" id="eval-progress-label" style="font-size:12.5px;margin:4px 0 0">Starting…</p>
+      </div>
+    </section>
+
+  </div>
+
+  <div id="eval-results" style="margin-top:14px;display:flex;flex-direction:column;gap:18px"></div>
+
 </main>
 
 <!-- modal + toast -->
