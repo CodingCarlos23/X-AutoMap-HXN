@@ -178,7 +178,9 @@ function renderStats() {
 
 function renderDetail() {
   const id = S.sel, b = id && byId(id), m = id && missById(id);
-  $('detail-id').textContent = id || '—';
+  const idEl = $('detail-id');
+  idEl.textContent = id || '—';
+  idEl.className = id ? 'id-sel' : 'mut';
   $('detail-actions').hidden = !(b || m);
   if (!b && !m) {
     $('detail-body').innerHTML = 'Click a box on the image, or press <kbd>N</kbd> for the next unreviewed box.';
@@ -187,8 +189,11 @@ function renderDetail() {
   $('detail-body').className = '';
   const mk = S.marks[id] || {};
   if (b) {
+    const confColor = { high: 'var(--good)', medium: '#b08000', low: 'var(--bad)' }[b.confidence] || 'var(--gray-60)';
+    const confLabel = b.confidence || '—';
     $('detail-body').innerHTML = `<div class="kv"><span>Element</span><span><i style="display:inline-block;width:9px;height:9px;border-radius:2px;
       background:${ELEMENT_COLORS[b.element]}"></i> ${esc(b.element)}</span><span>Location</span><span>${px(b)}</span>
+      <span>Confidence</span><span style="color:${confColor};font-weight:600">${esc(confLabel)}</span>
       <span>Source</span><span>${esc(S.data.model)} · ${esc(S.data.method)}</span></div>`;
   } else {
     const [h, w] = S.data.shape;
@@ -240,6 +245,8 @@ function renderList() {
     li.onclick = () => select(x.id, true);
     ul.append(li);
   }
+  const selLi = ul.querySelector('li.sel');
+  if (selLi) selLi.scrollIntoView({ block: 'nearest' });
 }
 
 function renderControls() {
@@ -265,12 +272,12 @@ function layoutStage() {
 
 /* ───────────────────────── scoring ───────────────────────── */
 function computeScore() {
-  // Stats come directly from what the user drew:
-  //   Good boxes  = TP  (confirmed correct detections)
-  //   Bad boxes   = FP  (confirmed wrong detections)
-  //   Missed boxes = FN (real particles VLM didn't find)
-  const tp = S.goodCircles.length;
-  const fp = S.badCircles.length;
+  // TP: drawn good circles + VLM boxes marked good (verdict)
+  // FP: drawn bad circles  + VLM boxes marked bad  (verdict)
+  // FN: drawn missed circles
+  const allBoxes = S.data?.boxes || [];
+  const tp = S.goodCircles.length + allBoxes.filter(b => verdict(b.id) === 'good').length;
+  const fp = S.badCircles.length  + allBoxes.filter(b => verdict(b.id) === 'bad').length;
   const fn = S.missed.length;
   const precision = tp + fp > 0 ? tp / (tp + fp) : null;
   const recall    = tp + fn > 0 ? tp / (tp + fn) : null;
@@ -285,9 +292,10 @@ function computeScore() {
            cy >= Math.min(c.y1,c.y2) && cy <= Math.max(c.y1,c.y2);
   };
   for (const box of boxes) {
-    if (S.goodCircles.some(c => inRect(box, c)))      box.scored = 'tp';
-    else if (S.badCircles.some(c => inRect(box, c))) box.scored = 'fp';
-    else                                              box.scored = 'unscored';
+    const v = verdict(box.id);
+    if (v === 'good' || S.goodCircles.some(c => inRect(box, c)))     box.scored = 'tp';
+    else if (v === 'bad' || S.badCircles.some(c => inRect(box, c))) box.scored = 'fp';
+    else                                                              box.scored = 'unscored';
   }
 
   return { tp, fp, fn, precision, recall, f1 };
@@ -350,7 +358,8 @@ function setVerdict(v) {
   const id = S.sel; if (!id || !byId(id)) return;
   if (!v) delete S.marks[id];
   else S.marks[id] = { ...(S.marks[id] || {}), verdict: v, reasons: v === 'bad' ? ((S.marks[id] || {}).reasons || []) : [] };
-  if (v === 'good') step(1, true); else renderAll();
+  if (v === 'good' || v === 'bad') step(1, true);
+  renderAll();
 }
 function deleteMiss() {
   const id = S.sel;
@@ -363,8 +372,12 @@ function deleteMiss() {
 /* ───────────────────────── VLM run helpers ───────────────────────── */
 function loadVlmResult(result) {
   S.vlmRun = result;
-  if (S.data) S.data.boxes = result.boxes || [];
-  if (S.data) S.elementsOn = new Set([F.element]);
+  if (S.data) {
+    S.data.boxes  = result.boxes  || [];
+    S.data.model  = result.model  || 'vlm';
+    S.data.method = result.method || 'vlm:5-pass';
+    S.elementsOn  = new Set([F.element]);
+  }
   toast(`VLM: ${(result.boxes || []).length} boxes loaded (from ${result.raw_count} raw).`);
   renderAll(); layoutStage();
 }
@@ -465,6 +478,7 @@ const ACTIONS = {
     // Switch to Review tab to annotate
     document.querySelector('.tabs button[data-tab="review"]').click();
   },
+  'load-session': () => $('load-session-input').click(),
   'export-comparison': async () => {
     if (!S.vlmRun || !F.folderName || !F.element) { toast('No VLM run loaded.', true); return; }
     const sc = computeScore();
@@ -833,13 +847,15 @@ function annotationJSON() {
     image_shape: S.data?.shape || [150, 150],
     created: new Date().toISOString(),
     items: (S.data?.boxes || []).filter(b => S.marks[b.id]).map(b => ({
-      box_id: b.id, element: b.element, box: { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 },
+      box_id: b.id, element: b.element,
+      confidence: b.confidence || null,
+      box: { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 },
       verdict: S.marks[b.id].verdict, reasons: S.marks[b.id].reasons || [], comment: S.marks[b.id].comment || '' })),
-    missed:       S.missed.map(m => ({ id: m.id,
+    missed:       S.missed.map(m => ({ id: m.id, element: F.element || null,
       box: { x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2), x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) }, comment: m.comment || '' })),
-    good_circles: S.goodCircles.map(m => ({ id: m.id,
+    good_circles: S.goodCircles.map(m => ({ id: m.id, element: F.element || null,
       box: { x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2), x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) }, comment: m.comment || '' })),
-    bad_circles:  S.badCircles.map(m => ({ id: m.id,
+    bad_circles:  S.badCircles.map(m => ({ id: m.id, element: F.element || null,
       box: { x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2), x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) }, comment: m.comment || '' })),
     score: (() => {
       const sc = computeScore();
@@ -848,6 +864,27 @@ function annotationJSON() {
                vlm_run: S.vlmRun?.timestamp || null, model: S.vlmRun?.model || null };
     })(),
   };
+}
+
+/* ───────────────────────── load session ───────────────────────── */
+function loadSessionFromJSON(data) {
+  const toRect = m => m.x1 !== undefined ? m : { ...m, ...m.box };
+  S.missed      = (data.missed       || []).map(toRect);
+  S.goodCircles = (data.good_circles || []).map(toRect);
+  S.badCircles  = (data.bad_circles  || []).map(toRect);
+  // Advance counters past existing ids so new draws don't collide
+  const maxNum = (arr, prefix) => arr.reduce((mx, x) => {
+    const n = parseInt((x.id || '').replace(prefix, '')); return isNaN(n) ? mx : Math.max(mx, n + 1);
+  }, 1);
+  S.nextMiss = maxNum(S.missed, 'M');
+  S.nextGood = maxNum(S.goodCircles, 'G');
+  S.nextBad  = maxNum(S.badCircles, 'B');
+  S.marks = {};
+  for (const item of (data.items || []))
+    S.marks[item.box_id] = { verdict: item.verdict, reasons: item.reasons || [], comment: item.comment || '' };
+  const total = S.missed.length + S.goodCircles.length + S.badCircles.length;
+  toast(`Loaded session: ${total} circle(s), ${Object.keys(S.marks).length} verdict(s).`);
+  renderAll(); updateAnnotationStatus();
 }
 
 /* ───────────────────────── start ───────────────────────── */
@@ -865,6 +902,15 @@ async function init() {
 
   $('sel-element').addEventListener('change', e => {
     if (e.target.value) loadElement(e.target.value);
+  });
+
+  $('load-session-input').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    e.target.value = '';
+    try {
+      const text = await f.text();
+      loadSessionFromJSON(JSON.parse(text));
+    } catch (err) { toast(`Could not parse session file: ${err.message}`, true); }
   });
 
   // Load prompts into Run tab

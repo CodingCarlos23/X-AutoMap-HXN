@@ -119,7 +119,9 @@
     </div>
 
     <div class="card actions">
+      <input type="file" id="load-session-input" accept=".json" style="display:none">
       <button class="primary" data-act="save" title="Save to feedback/sessions/… (Ctrl+S)">Save session</button>
+      <button data-act="load-session" title="Load a previously saved session JSON">Load session</button>
       <button data-act="preview">Preview JSON</button>
       <button data-act="help" title="Keyboard shortcuts (?)">Shortcuts</button>
     </div>
@@ -162,9 +164,11 @@
 
 <!-- ───────────────────────────── Memory ───────────────────────────── -->
 <main id=”tab-memory” class=”tab two” hidden>
+
+  <!-- col 1 row 1 -->
   <section class=”card”>
     <h3>Annotations</h3>
-    <p class=”mut”>Saved ground-truth circles for the current element. Reset deletes them so you can start fresh.</p>
+    <p class=”mut”>Ground-truth boxes for the current element. Save before running VLM with memory.</p>
     <div class=”kv” id=”ann-status”>
       <span>Folder</span><span id=”ann-folder” class=”mut”>—</span>
       <span>Element</span><span id=”ann-element” class=”mut”>—</span>
@@ -172,27 +176,50 @@
     </div>
     <div class=”row”>
       <button class=”primary” data-act=”save”>Save annotations</button>
-      <button data-act=”reset-annotations” class=”warn-btn”>Reset annotations</button>
+      <button data-act=”reset-annotations” class=”warn-btn”>Reset</button>
     </div>
   </section>
+
+  <!-- col 2 row 1 -->
   <section class=”card”>
     <h3>lessons.md <span class=”mut” id=”lessons-version”>— no version yet</span></h3>
-    <p class=”mut”>Short rules distilled from every review. They are added to the prompt of the next “with memory” run.</p>
-    <pre class=”lessons” id=”lessons”>No lessons yet. Review a sample, save it, then click “Distill lessons”.</pre>
+    <p class=”mut”>Rules distilled from every review session. Injected into the next “with memory” run.</p>
+    <pre class=”lessons” id=”lessons”>No lessons yet. Save annotations and click “Distill lessons”.</pre>
     <div class=”row”>
       <button class=”primary” data-act=”distill”>Distill lessons</button>
       <button data-act=”lessons-reload”>Reload</button>
     </div>
   </section>
-  <section class="card">
-    <h3>Feedback log</h3>
-    <p class="mut">Every saved mark, append-only (<code>feedback/memory/feedback_log.jsonl</code>).</p>
-    <div class="stats" id="log-stats"><div><b>—</b><span>items</span></div><div><b>—</b><span>sessions</span></div></div>
-    <h3>Versions</h3>
-    <ul class="marks" id="lesson-versions"><li class="mut">None yet.</li></ul>
-    <h3>Example crops</h3>
-    <div class="crops" id="crops"><span class="mut">Good / bad / missed crops appear here after distilling.</span></div>
+
+  <!-- col 1 row 2 -->
+  <section class=”card”>
+    <h3>Run VLM with Memory</h3>
+    <p class=”mut”>Re-runs the 5-pass detection injecting <code>lessons.md</code> and example crops into the prompt.</p>
+    <div class=”kv” style=”margin-top:8px”>
+      <span>Lessons</span><span id=”mem-lessons-status” class=”mut”>— distill first</span>
+      <span>Good crops</span><span id=”mem-good-count” class=”mut”>0</span>
+      <span>Bad crops</span><span id=”mem-bad-count” class=”mut”>0</span>
+      <span>Missed crops</span><span id=”mem-missed-count” class=”mut”>0</span>
+    </div>
+    <div class=”crops” id=”mem-crops-preview” style=”margin-top:8px”>
+      <span class=”mut”>Save annotations + distill lessons to generate example crops.</span>
+    </div>
+    <div class=”row” style=”margin-top:10px”>
+      <button class=”primary” id=”btn-run-with-memory” disabled>Run VLM with Memory</button>
+      <button id=”btn-run-baseline-mem” disabled>Baseline (no memory)</button>
+    </div>
+    <p class=”mut” style=”font-size:12px;margin:6px 0 0”>Results tagged “with memory” appear in the Run tab history.</p>
   </section>
+
+  <!-- col 2 row 2 -->
+  <section class=”card”>
+    <h3>Feedback log</h3>
+    <p class=”mut”>Every saved annotation, append-only (<code>feedback/memory/feedback_log.jsonl</code>).</p>
+    <div class=”stats” id=”log-stats”><div><b>—</b><span>items</span></div><div><b>—</b><span>sessions</span></div></div>
+    <h3 style=”margin-top:12px”>Lesson versions</h3>
+    <ul class=”marks” id=”lesson-versions”><li class=”mut”>None yet.</li></ul>
+  </section>
+
 </main>
 
 <!-- ───────────────────────────── Evaluate ───────────────────────────── -->

@@ -16,6 +16,7 @@ kbd { font-size: 11px; padding: 0 4px; border: 1px solid var(--gray-30); border-
       background: var(--gray-5); color: var(--gray-60); margin-left: 3px; }
 button kbd { background: transparent; }
 .mut { color: var(--gray-60); font-weight: normal; }
+.id-sel { color: var(--gray-90); font-weight: 700; }
 [hidden] { display: none !important; }
 
 /* ── top bar ── */
@@ -53,6 +54,7 @@ button.primary { background: var(--blue-60); border-color: var(--blue-60); color
 button.primary:hover { background: var(--blue-70); }
 button.warn-btn { border-color: var(--bad); color: var(--bad); }
 button.warn-btn:hover { background: var(--bad-bg); }
+button:disabled { opacity: .45; cursor: not-allowed; }
 .seg { display: inline-flex; border: 1px solid var(--gray-30); border-radius: 4px; overflow: hidden; }
 .seg button { border: 0 !important; border-radius: 0 !important; font-size: 12.5px; }
 .seg button + button { border-left: 1px solid var(--gray-30) !important; }
