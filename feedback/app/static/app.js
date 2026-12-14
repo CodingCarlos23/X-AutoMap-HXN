@@ -678,24 +678,14 @@ async function renderCmpImage(panelId, boxes) {
   if (!viewer) {
     viewer = document.createElement('div'); viewer.className = 'cmp-viewer';
 
-    // Toggle button
-    const toggleRow = document.createElement('div');
-    toggleRow.className = 'cmp-toggle-row';
+    const toggleRow = document.createElement('div'); toggleRow.className = 'cmp-toggle-row';
     const toggleBtn = document.createElement('button');
     toggleBtn.className = 'cmp-ann-toggle'; toggleBtn.dataset.on = '0';
     toggleBtn.textContent = 'Show annotations';
-    toggleBtn.onclick = () => {
-      const on = toggleBtn.dataset.on === '1';
-      toggleBtn.dataset.on = on ? '0' : '1';
-      toggleBtn.textContent = on ? 'Show annotations' : 'Hide annotations';
-      const annLayer = viewer.querySelector('.cmp-ann-layer');
-      if (annLayer) annLayer.style.display = on ? 'none' : '';
-    };
-    toggleRow.append(toggleBtn);
-    viewer.append(toggleRow);
+    toggleRow.append(toggleBtn); viewer.append(toggleRow);
 
-    // Stage with two SVG layers
     const stage = document.createElement('div'); stage.className = 'cmp-stage';
+    stage.style.cursor = 'pointer';
     const img = document.createElement('img'); img.className = 'cmp-img'; img.alt = '';
     const svgBoxes = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svgBoxes.setAttribute('class', 'cmp-svg cmp-box-layer');
@@ -708,6 +698,16 @@ async function renderCmpImage(panelId, boxes) {
     svgAnn.style.display = 'none';
     stage.append(img, svgBoxes, svgAnn);
     viewer.append(stage);
+
+    // Toggle via button OR clicking the image
+    const doToggle = () => {
+      const on = toggleBtn.dataset.on === '1';
+      toggleBtn.dataset.on = on ? '0' : '1';
+      toggleBtn.textContent = on ? 'Show annotations' : 'Hide annotations';
+      svgAnn.style.display = on ? 'none' : '';
+    };
+    toggleBtn.onclick = doToggle;
+    stage.onclick = doToggle;
 
     const bars = panel.querySelector('.cmp-bars');
     panel.insertBefore(viewer, bars);
@@ -736,27 +736,42 @@ async function renderCmpImage(panelId, boxes) {
     }));
   }
 
-  // Draw annotation circles from current session
+  // Draw annotation layer: verdict-marked VLM boxes + drawn circles
+  // Blue  = good (confirmed TP) + missed (should have been found)
+  // Orange = bad (FP / false positive)
   svgAnn.replaceChildren();
   const toR = m => ({ x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2),
                        x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) });
+
+  const annRect = (x1, y1, x2, y2, stroke, fillA, dash) => {
+    const attrs = { x: x1, y: y1, width: x2-x1, height: y2-y1,
+      fill: `rgba(${fillA})`, stroke, 'stroke-width': 2,
+      'vector-effect': 'non-scaling-stroke' };
+    if (dash) attrs['stroke-dasharray'] = '4 2';
+    svgAnn.append(svgEl('rect', attrs));
+  };
+
+  // Verdict-marked VLM boxes from current session
+  for (const b of (S.data?.boxes || [])) {
+    const v = verdict(b.id);
+    if (v === 'good') annRect(b.x1, b.y1, b.x2, b.y2, '#3d9ffd', '61,159,253,.18', false);
+    else if (v === 'bad') annRect(b.x1, b.y1, b.x2, b.y2, '#ff7c43', '255,124,67,.18', true);
+  }
+
+  // Drawn good circles → blue solid
   for (const m of S.goodCircles) {
     const r = toR(m);
-    svgAnn.append(svgEl('rect', { x: r.x1, y: r.y1, width: r.x2-r.x1, height: r.y2-r.y1,
-      fill: 'rgba(46,125,50,.15)', stroke: '#43d16a', 'stroke-width': 1.5,
-      'vector-effect': 'non-scaling-stroke' }));
+    annRect(r.x1, r.y1, r.x2, r.y2, '#3d9ffd', '61,159,253,.18', false);
   }
+  // Drawn bad circles → orange solid
   for (const m of S.badCircles) {
     const r = toR(m);
-    svgAnn.append(svgEl('rect', { x: r.x1, y: r.y1, width: r.x2-r.x1, height: r.y2-r.y1,
-      fill: 'rgba(183,28,28,.15)', stroke: '#ff5252', 'stroke-width': 1.5,
-      'vector-effect': 'non-scaling-stroke' }));
+    annRect(r.x1, r.y1, r.x2, r.y2, '#ff7c43', '255,124,67,.18', false);
   }
+  // Missed circles → blue dashed (real particles VLM missed)
   for (const m of S.missed) {
     const r = toR(m);
-    svgAnn.append(svgEl('rect', { x: r.x1, y: r.y1, width: r.x2-r.x1, height: r.y2-r.y1,
-      fill: 'rgba(255,140,0,.15)', stroke: '#ff9a1f', 'stroke-width': 1.5,
-      'stroke-dasharray': '4 2', 'vector-effect': 'non-scaling-stroke' }));
+    annRect(r.x1, r.y1, r.x2, r.y2, '#3d9ffd', '61,159,253,.12', true);
   }
 }
 
