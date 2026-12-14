@@ -338,11 +338,9 @@ function renderAll() {
 }
 
 /* ───────────────────────── auto-save ───────────────────────── */
-let _saveTimer;
 function autoSave() {
   if (!F.folderName || !F.element) return;
-  clearTimeout(_saveTimer);
-  _saveTimer = setTimeout(() => api('POST', '/api/annotations', annotationJSON()), 600);
+  api('POST', '/api/annotations', annotationJSON());
 }
 
 /* ───────────────────────── actions ───────────────────────── */
