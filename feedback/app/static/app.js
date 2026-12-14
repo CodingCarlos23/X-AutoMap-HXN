@@ -580,9 +580,14 @@ async function toggleCmpRunList(panelId) {
   listEl.innerHTML = '<li class="mut" style="padding:6px 8px">Loading…</li>';
   listEl.hidden = false;
 
-  const res = await api('GET', `/api/vlm-runs?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}`);
+  const btn = document.querySelector(`.cmp-load-btn[data-panel="${panelId}"]`);
+  const isMemory = btn?.dataset.type === 'memory';
+  const runsUrl = isMemory
+    ? `/api/vlm-runs-memory?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}`
+    : `/api/vlm-runs?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}`;
+  const res = await api('GET', runsUrl);
   if (res.status !== 200 || !res.runs?.length) {
-    listEl.innerHTML = '<li class="mut" style="padding:6px 8px">No runs found.</li>'; return;
+    listEl.innerHTML = `<li class="mut" style="padding:6px 8px">No ${isMemory ? 'memory' : 'baseline'} runs found.</li>`; return;
   }
 
   listEl.replaceChildren();

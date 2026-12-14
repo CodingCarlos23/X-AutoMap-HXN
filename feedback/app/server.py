@@ -368,12 +368,14 @@ def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str, less
         "score":            _score_boxes(boxes, folder_name, element),
     }
 
+    subdir  = "memory" if lessons else "baseline"
     suffix  = "_memory" if lessons else "_baseline"
     fname   = f"{ts}{suffix}.json"
-    out_dir = VLM_RUNS / folder_name / element
+    out_dir = VLM_RUNS / folder_name / element / subdir
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / fname).write_text(json.dumps(run_data, indent=2))
-    print(f"[vlm] {element} — saved to vlm_runs/{folder_name}/{element}/{fname}", flush=True)
+    run_data["_relpath"] = f"{subdir}/{fname}"
+    print(f"[vlm] {element} — saved to vlm_runs/{folder_name}/{element}/{subdir}/{fname}", flush=True)
 
     return run_data
 
@@ -459,6 +461,7 @@ def vlm_run(query, body):
             "usage":       run_data["usage"],
             "boxes":       run_data["boxes"],
             "use_memory":  use_memory,
+            "file":        run_data.get("_relpath", ""),
             "score":       score,
         }
     except RuntimeError as e:
@@ -468,32 +471,58 @@ def vlm_run(query, body):
         return 500, {"ok": False, "error": str(e)}
 
 
+def _list_runs_from(dirs, folder, element):
+    """Return sorted run summaries from a list of directories."""
+    runs = []
+    seen = set()
+    for d in dirs:
+        if not d.exists():
+            continue
+        for p in sorted(d.glob("*.json"), reverse=True):
+            if p.name in seen:
+                continue
+            seen.add(p.name)
+            try:
+                data = json.loads(p.read_text())
+                # skip memory runs appearing in root (backward compat)
+                if "memory" in data.get("method", "") and d == VLM_RUNS / folder / element:
+                    continue
+                sc = data.get("score") or _score_boxes(data.get("boxes", []), folder, element)
+                runs.append({
+                    "timestamp": data.get("timestamp", p.stem),
+                    "model":     data.get("model", "?"),
+                    "method":    data.get("method", "5-pass-bnl"),
+                    "count":     len(data.get("boxes", [])),
+                    "raw_count": data.get("raw_count", 0),
+                    "score":     sc,
+                    "file":      str(p.relative_to(VLM_RUNS / folder / element)),
+                })
+            except Exception:
+                pass
+    runs.sort(key=lambda r: r["timestamp"], reverse=True)
+    return runs
+
+
 def list_vlm_runs(query, body):
-    """GET /api/vlm-runs?folder=&element="""
+    """GET /api/vlm-runs?folder=&element= — baseline runs only (for Run tab history)."""
     folder  = query.get("folder", "")
     element = query.get("element", "")
     print(f"[history] listing runs for folder={folder!r} element={element!r}", flush=True)
     if not folder or not element:
         return 400, {"ok": False, "error": "folder and element required"}
-    run_dir = VLM_RUNS / folder / element
-    if not run_dir.exists():
-        return 200, {"ok": True, "runs": []}
-    runs = []
-    for p in sorted(run_dir.glob("*.json"), reverse=True):
-        try:
-            d = json.loads(p.read_text())
-            sc = d.get("score") or _score_boxes(d.get("boxes", []), folder, element)
-            runs.append({
-                "timestamp": d.get("timestamp", p.stem),
-                "model":     d.get("model", "?"),
-                "method":    d.get("method", "5-pass-bnl"),
-                "count":     len(d.get("boxes", [])),
-                "raw_count": d.get("raw_count", 0),
-                "score":     sc,
-                "file":      p.name,
-            })
-        except Exception:
-            pass
+    base = VLM_RUNS / folder / element
+    runs = _list_runs_from([base / "baseline", base], folder, element)
+    return 200, {"ok": True, "runs": runs}
+
+
+def list_vlm_runs_memory(query, body):
+    """GET /api/vlm-runs-memory?folder=&element= — memory runs only."""
+    folder  = query.get("folder", "")
+    element = query.get("element", "")
+    if not folder or not element:
+        return 400, {"ok": False, "error": "folder and element required"}
+    base = VLM_RUNS / folder / element / "memory"
+    runs = _list_runs_from([base], folder, element)
     return 200, {"ok": True, "runs": runs}
 
 
@@ -519,9 +548,17 @@ def load_vlm_run_file(query, body):
     file    = query.get("file", "")
     if not (folder and element and file):
         return 400, {"ok": False, "error": "folder, element, and file required"}
+    # file may be a relative path like "baseline/ts.json" or just "ts.json"
     path = VLM_RUNS / folder / element / file
     if not path.exists():
-        return 404, {"ok": False, "error": f"run not found: {file}"}
+        # backward compat: try subfolders
+        for sub in ("baseline", "memory"):
+            alt = VLM_RUNS / folder / element / sub / pathlib.Path(file).name
+            if alt.exists():
+                path = alt
+                break
+        else:
+            return 404, {"ok": False, "error": f"run not found: {file}"}
     try:
         d = json.loads(path.read_text())
         if not d.get("score"):
@@ -942,38 +979,74 @@ def evaluate(query, body):
     return todo("score runs against annotations")
 
 
+def _run_summary(p, folder, element):
+    d     = json.loads(p.read_text())
+    score = d.get("score") or _score_boxes(d.get("boxes", []), folder, element)
+    return {
+        "timestamp": d.get("timestamp", p.stem),
+        "model":     d.get("model", "?"),
+        "method":    d.get("method", "?"),
+        "file":      str(p.relative_to(VLM_RUNS / folder / element)),
+        "boxes":     len(d.get("boxes", [])),
+        "score":     score,
+    }
+
+
 def get_compare(query, body):
-    """GET /api/compare?folder=&element= — most recent baseline + memory run with scores."""
+    """GET /api/compare?folder=&element=
+    Baseline: the run the user reviewed (from annotation score.vlm_run), or latest baseline.
+    Memory:   latest run from memory/ subfolder.
+    """
     folder  = query.get("folder", "")
     element = query.get("element", "")
     if not folder or not element:
         return 400, {"ok": False, "error": "folder and element required"}
 
-    run_dir = VLM_RUNS / folder / element
-    if not run_dir.exists():
-        return 200, {"ok": True, "baseline": None, "memory": None}
+    base = VLM_RUNS / folder / element
 
-    baseline = memory = None
-    for p in sorted(run_dir.glob("*.json"), reverse=True):
+    # ── Baseline: locked to the run that was reviewed ──────────────────────────
+    baseline = None
+    ann_path = ANNOTATIONS / folder / f"{element}.json"
+    if ann_path.exists():
         try:
-            d = json.loads(p.read_text())
-            is_mem = "memory" in d.get("method", "")
-            score  = d.get("score") or _score_boxes(d.get("boxes", []), folder, element)
-            result = {
-                "timestamp": d.get("timestamp", p.stem),
-                "model":     d.get("model", "?"),
-                "method":    d.get("method", "?"),
-                "file":      p.name,
-                "boxes":     len(d.get("boxes", [])),
-                "raw_count": d.get("raw_count", 0),
-                "score":     score,
-            }
-            if is_mem  and memory   is None: memory   = result
-            if not is_mem and baseline is None: baseline = result
+            ann   = json.loads(ann_path.read_text())
+            ts    = ann.get("score", {}).get("vlm_run", "")
+            if ts:
+                for sub in ("baseline", ""):
+                    cand = base / sub / f"{ts}_baseline.json" if sub else base / f"{ts}.json"
+                    if not cand.exists():
+                        # also try wildcard (old runs have no suffix)
+                        matches = list((base / sub if sub else base).glob(f"{ts}*.json")) if (base / sub if sub else base).exists() else []
+                        cand = matches[0] if matches else None
+                    if cand and cand.exists():
+                        baseline = _run_summary(cand, folder, element)
+                        break
         except Exception:
             pass
-        if baseline and memory:
-            break
+    # fall back to latest baseline run
+    if not baseline:
+        for sub in ("baseline", ""):
+            search = base / sub if sub else base
+            if search.exists():
+                for p in sorted(search.glob("*.json"), reverse=True):
+                    try:
+                        d = json.loads(p.read_text())
+                        if "memory" not in d.get("method", ""):
+                            baseline = _run_summary(p, folder, element); break
+                    except Exception:
+                        pass
+            if baseline:
+                break
+
+    # ── Memory: latest from memory/ subfolder ──────────────────────────────────
+    memory = None
+    mem_dir = base / "memory"
+    if mem_dir.exists():
+        for p in sorted(mem_dir.glob("*.json"), reverse=True):
+            try:
+                memory = _run_summary(p, folder, element); break
+            except Exception:
+                pass
 
     return 200, {"ok": True, "baseline": baseline, "memory": memory}
 
@@ -987,6 +1060,7 @@ ROUTES = {
     ("POST", "/api/annotations/delete"): delete_annotations,
     ("POST", "/api/vlm-run"):            vlm_run,
     ("GET",  "/api/vlm-runs"):           list_vlm_runs,
+    ("GET",  "/api/vlm-runs-memory"):    list_vlm_runs_memory,
     ("GET",  "/api/vlm-run-load"):       load_vlm_run_file,
     ("GET",  "/api/element-image"):      get_element_image,
     ("GET",  "/api/vlm-prompts"):        get_vlm_prompts,

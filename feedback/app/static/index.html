@@ -206,16 +206,15 @@
       <div class="cmp-panel" id="cmp-baseline">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
           <div class="cmp-title" style="margin:0">Baseline <span class="mut">(no memory)</span></div>
-          <button class="cmp-load-btn" data-panel="cmp-baseline" style="font-size:11.5px;padding:2px 8px">Load run…</button>
+          <span class="mut" style="font-size:11px" id="cmp-baseline-label">locked to annotation run</span>
         </div>
-        <ul class="cmp-run-list marks" id="cmp-baseline-list" hidden></ul>
-        <div class="cmp-empty mut">— run or load a baseline</div>
+        <div class="cmp-empty mut">— auto-loads the run you annotated</div>
         <div class="cmp-bars" hidden></div>
       </div>
       <div class="cmp-panel" id="cmp-memory">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
           <div class="cmp-title" style="margin:0">With memory</div>
-          <button class="cmp-load-btn" data-panel="cmp-memory" style="font-size:11.5px;padding:2px 8px">Load run…</button>
+          <button class="cmp-load-btn" data-panel="cmp-memory" data-type="memory" style="font-size:11.5px;padding:2px 8px">Load run…</button>
         </div>
         <ul class="cmp-run-list marks" id="cmp-memory-list" hidden></ul>
         <div class="cmp-empty mut">— run or load a memory run</div>
