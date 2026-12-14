@@ -365,6 +365,7 @@ def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str, less
         "usage":            {"input_tokens": total_in, "output_tokens": total_out},
         "call_times":       [round(t, 2) for t in call_times],
         "boxes":            boxes,
+        "score":            _score_boxes(boxes, folder_name, element),
     }
 
     out_dir = VLM_RUNS / folder_name / element
@@ -933,6 +934,41 @@ def evaluate(query, body):
     return todo("score runs against annotations")
 
 
+def get_compare(query, body):
+    """GET /api/compare?folder=&element= — most recent baseline + memory run with scores."""
+    folder  = query.get("folder", "")
+    element = query.get("element", "")
+    if not folder or not element:
+        return 400, {"ok": False, "error": "folder and element required"}
+
+    run_dir = VLM_RUNS / folder / element
+    if not run_dir.exists():
+        return 200, {"ok": True, "baseline": None, "memory": None}
+
+    baseline = memory = None
+    for p in sorted(run_dir.glob("*.json"), reverse=True):
+        try:
+            d = json.loads(p.read_text())
+            is_mem = "memory" in d.get("method", "")
+            score  = d.get("score") or _score_boxes(d.get("boxes", []), folder, element)
+            result = {
+                "timestamp": d.get("timestamp", p.stem),
+                "model":     d.get("model", "?"),
+                "method":    d.get("method", "?"),
+                "boxes":     len(d.get("boxes", [])),
+                "raw_count": d.get("raw_count", 0),
+                "score":     score,
+            }
+            if is_mem  and memory   is None: memory   = result
+            if not is_mem and baseline is None: baseline = result
+        except Exception:
+            pass
+        if baseline and memory:
+            break
+
+    return 200, {"ok": True, "baseline": baseline, "memory": memory}
+
+
 ROUTES = {
     ("GET",  "/api/runs"):               list_runs,
     ("GET",  "/api/run"):                load_run,
@@ -947,6 +983,7 @@ ROUTES = {
     ("GET",  "/api/vlm-prompts"):        get_vlm_prompts,
     ("POST", "/api/export"):             export_comparison,
     ("GET",  "/api/lessons"):            get_lessons,
+    ("GET",  "/api/compare"):            get_compare,
     ("POST", "/api/lessons/refinement"): refine_prompt,
     ("POST", "/api/evaluate"):           evaluate,
 }

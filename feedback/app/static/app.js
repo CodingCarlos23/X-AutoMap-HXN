@@ -619,8 +619,18 @@ async function runComparison(useMemory) {
     `${useMemory ? 'Memory' : 'Baseline'} done — ${res.boxes.length} boxes`
     + (res.score ? `  F1 ${res.score.f1 != null ? (res.score.f1 * 100).toFixed(1) + '%' : '—'}` : ''));
 
-  if (res.score) fillCmpPanel(panelId, { ...res.score, boxes: res.boxes.length });
-  else { const p = $(panelId); if (p) { p.querySelector('.cmp-empty').textContent = `${res.boxes.length} boxes — no saved annotations to score against`; } }
+  const panel = $(panelId);
+  if (res.score) {
+    fillCmpPanel(panelId, { ...res.score, boxes: res.boxes.length });
+    if (panel) {
+      const ts = res.timestamp ? res.timestamp.replace('T',' ').replace('Z','') : '';
+      panel.querySelector('.cmp-title').innerHTML =
+        (useMemory ? 'With memory' : 'Baseline <span class="mut">(no memory)</span>') +
+        (ts ? ` <span class="mut" style="font-size:11px">${esc(ts)}</span>` : '');
+    }
+  } else if (panel) {
+    panel.querySelector('.cmp-empty').textContent = `${res.boxes.length} boxes — no saved annotations to score against`;
+  }
 
   comparePanels();
   loadVlmResult(res);  // also load into Review tab
@@ -643,7 +653,18 @@ function bind() {
         if (p.id === target) p.removeAttribute('hidden'); else p.setAttribute('hidden', '');
       });
       if (t.dataset.tab === 'review') layoutStage();
-      if (t.dataset.tab === 'memory') { updateAnnotationStatus(); api('GET', '/api/lessons').then(applyLessons); }
+      if (t.dataset.tab === 'memory') {
+        updateAnnotationStatus();
+        api('GET', '/api/lessons').then(applyLessons);
+        if (F.folderName && F.element) {
+          api('GET', `/api/compare?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}`).then(res => {
+            if (res.status !== 200) return;
+            if (res.baseline?.score) fillCmpPanel('cmp-baseline', { ...res.baseline.score, boxes: res.baseline.boxes });
+            if (res.memory?.score)   fillCmpPanel('cmp-memory',   { ...res.memory.score,   boxes: res.memory.boxes });
+            if (res.baseline || res.memory) comparePanels();
+          });
+        }
+      }
     }
     if (ev.target === $('modal')) $('modal').hidden = true;
   });
