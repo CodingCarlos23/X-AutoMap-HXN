@@ -596,22 +596,61 @@ async function toggleCmpRunList(panelId) {
       + `<span style="flex:1;font-size:12px">${esc(ts)}</span>`
       + `<span class="mut" style="font-size:11px">${run.count} boxes${esc(f1)}</span>`;
     li.style.cssText = 'cursor:pointer;display:flex;gap:6px;align-items:center;padding:4px 8px';
-    li.onclick = () => { listEl.hidden = true; loadRunIntoPanel(panelId, run.file, run.score, run.count); };
+    li.onclick = () => { listEl.hidden = true; loadRunIntoPanel(panelId, run.file); };
     listEl.append(li);
   }
 }
 
-async function loadRunIntoPanel(panelId, file, cachedScore, cachedCount) {
+async function loadRunIntoPanel(panelId, file) {
   if (!F.folderName || !F.element) return;
-  if (cachedScore) {
-    fillCmpPanel(panelId, { ...cachedScore, boxes: cachedCount });
-    comparePanels(); return;
-  }
   const res = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}&file=${encodeURIComponent(file)}`);
   if (res.status !== 200) { toast(res.error || 'Failed to load run', true); return; }
-  if (res.score) fillCmpPanel(panelId, { ...res.score, boxes: (res.boxes || []).length });
-  else { const p = $(panelId); if (p) p.querySelector('.cmp-empty').textContent = `${(res.boxes||[]).length} boxes — no annotations to score against`; }
+  const boxes = res.boxes || [];
+  if (res.score) fillCmpPanel(panelId, { ...res.score, boxes: boxes.length });
+  else { const p = $(panelId); if (p) p.querySelector('.cmp-empty').textContent = `${boxes.length} boxes — no annotations to score against`; }
+  renderCmpImage(panelId, boxes);
   comparePanels();
+}
+
+async function renderCmpImage(panelId, boxes) {
+  const panel = $(panelId); if (!panel) return;
+
+  // Find or create mini viewer
+  let viewer = panel.querySelector('.cmp-viewer');
+  if (!viewer) {
+    viewer = document.createElement('div'); viewer.className = 'cmp-viewer';
+    const stage = document.createElement('div'); stage.className = 'cmp-stage';
+    const img = document.createElement('img'); img.className = 'cmp-img'; img.alt = '';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'cmp-svg'); svg.setAttribute('viewBox', '0 0 1 1');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    stage.append(img, svg); viewer.append(stage);
+    const bars = panel.querySelector('.cmp-bars');
+    panel.insertBefore(viewer, bars);
+  }
+
+  const img = viewer.querySelector('.cmp-img');
+  const svg = viewer.querySelector('.cmp-svg');
+
+  // Set image — use cached original or fetch from server
+  if (F.origImageUrl) {
+    img.src = F.origImageUrl;
+  } else if (F.folderName && F.element) {
+    const ir = await api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}&type=original`);
+    if (ir.status === 200) img.src = ir.image;
+  }
+
+  // Draw boxes (confidence colors, same as main overlay)
+  svg.replaceChildren();
+  for (const b of boxes) {
+    const color = CONF_COLORS[b.confidence] || '#fff';
+    const r = svgEl('rect', {
+      x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1,
+      fill: 'transparent', stroke: color, 'stroke-width': 1.5,
+      'vector-effect': 'non-scaling-stroke',
+    });
+    svg.append(r);
+  }
 }
 
 function comparePanels() {
@@ -664,6 +703,7 @@ async function runComparison(useMemory) {
   const panel = $(panelId);
   if (res.score) {
     fillCmpPanel(panelId, { ...res.score, boxes: res.boxes.length });
+    renderCmpImage(panelId, res.boxes);
     if (panel) {
       const ts = res.timestamp ? res.timestamp.replace('T',' ').replace('Z','') : '';
       panel.querySelector('.cmp-title').innerHTML =
@@ -703,9 +743,8 @@ function bind() {
         if (F.folderName && F.element) {
           api('GET', `/api/compare?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}`).then(res => {
             if (res.status !== 200) return;
-            if (res.baseline?.score) fillCmpPanel('cmp-baseline', { ...res.baseline.score, boxes: res.baseline.boxes });
-            if (res.memory?.score)   fillCmpPanel('cmp-memory',   { ...res.memory.score,   boxes: res.memory.boxes });
-            if (res.baseline || res.memory) comparePanels();
+            if (res.baseline?.file) loadRunIntoPanel('cmp-baseline', res.baseline.file);
+            if (res.memory?.file)   loadRunIntoPanel('cmp-memory',   res.memory.file);
           });
         }
       }

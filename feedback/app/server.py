@@ -368,10 +368,12 @@ def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str, less
         "score":            _score_boxes(boxes, folder_name, element),
     }
 
+    suffix  = "_memory" if lessons else "_baseline"
+    fname   = f"{ts}{suffix}.json"
     out_dir = VLM_RUNS / folder_name / element
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"{ts}.json").write_text(json.dumps(run_data, indent=2))
-    print(f"[vlm] {element} — saved to vlm_runs/{folder_name}/{element}/{ts}.json", flush=True)
+    (out_dir / fname).write_text(json.dumps(run_data, indent=2))
+    print(f"[vlm] {element} — saved to vlm_runs/{folder_name}/{element}/{fname}", flush=True)
 
     return run_data
 
@@ -961,6 +963,7 @@ def get_compare(query, body):
                 "timestamp": d.get("timestamp", p.stem),
                 "model":     d.get("model", "?"),
                 "method":    d.get("method", "?"),
+                "file":      p.name,
                 "boxes":     len(d.get("boxes", [])),
                 "raw_count": d.get("raw_count", 0),
                 "score":     score,
