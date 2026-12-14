@@ -619,20 +619,47 @@ async function renderCmpImage(panelId, boxes) {
   let viewer = panel.querySelector('.cmp-viewer');
   if (!viewer) {
     viewer = document.createElement('div'); viewer.className = 'cmp-viewer';
+
+    // Toggle button
+    const toggleRow = document.createElement('div');
+    toggleRow.className = 'cmp-toggle-row';
+    const toggleBtn = document.createElement('button');
+    toggleBtn.className = 'cmp-ann-toggle'; toggleBtn.dataset.on = '0';
+    toggleBtn.textContent = 'Show annotations';
+    toggleBtn.onclick = () => {
+      const on = toggleBtn.dataset.on === '1';
+      toggleBtn.dataset.on = on ? '0' : '1';
+      toggleBtn.textContent = on ? 'Show annotations' : 'Hide annotations';
+      const annLayer = viewer.querySelector('.cmp-ann-layer');
+      if (annLayer) annLayer.style.display = on ? 'none' : '';
+    };
+    toggleRow.append(toggleBtn);
+    viewer.append(toggleRow);
+
+    // Stage with two SVG layers
     const stage = document.createElement('div'); stage.className = 'cmp-stage';
     const img = document.createElement('img'); img.className = 'cmp-img'; img.alt = '';
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute('class', 'cmp-svg'); svg.setAttribute('viewBox', '0 0 1 1');
-    svg.setAttribute('preserveAspectRatio', 'none');
-    stage.append(img, svg); viewer.append(stage);
+    const svgBoxes = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgBoxes.setAttribute('class', 'cmp-svg cmp-box-layer');
+    svgBoxes.setAttribute('viewBox', '0 0 1 1');
+    svgBoxes.setAttribute('preserveAspectRatio', 'none');
+    const svgAnn = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgAnn.setAttribute('class', 'cmp-svg cmp-ann-layer');
+    svgAnn.setAttribute('viewBox', '0 0 1 1');
+    svgAnn.setAttribute('preserveAspectRatio', 'none');
+    svgAnn.style.display = 'none';
+    stage.append(img, svgBoxes, svgAnn);
+    viewer.append(stage);
+
     const bars = panel.querySelector('.cmp-bars');
     panel.insertBefore(viewer, bars);
   }
 
-  const img = viewer.querySelector('.cmp-img');
-  const svg = viewer.querySelector('.cmp-svg');
+  const img    = viewer.querySelector('.cmp-img');
+  const svgBox = viewer.querySelector('.cmp-box-layer');
+  const svgAnn = viewer.querySelector('.cmp-ann-layer');
 
-  // Set image — use cached original or fetch from server
+  // Set image
   if (F.origImageUrl) {
     img.src = F.origImageUrl;
   } else if (F.folderName && F.element) {
@@ -640,16 +667,38 @@ async function renderCmpImage(panelId, boxes) {
     if (ir.status === 200) img.src = ir.image;
   }
 
-  // Draw boxes (confidence colors, same as main overlay)
-  svg.replaceChildren();
+  // Draw VLM boxes (confidence colors)
+  svgBox.replaceChildren();
   for (const b of boxes) {
     const color = CONF_COLORS[b.confidence] || '#fff';
-    const r = svgEl('rect', {
+    svgBox.append(svgEl('rect', {
       x: b.x1, y: b.y1, width: b.x2 - b.x1, height: b.y2 - b.y1,
       fill: 'transparent', stroke: color, 'stroke-width': 1.5,
       'vector-effect': 'non-scaling-stroke',
-    });
-    svg.append(r);
+    }));
+  }
+
+  // Draw annotation circles from current session
+  svgAnn.replaceChildren();
+  const toR = m => ({ x1: Math.min(m.x1,m.x2), y1: Math.min(m.y1,m.y2),
+                       x2: Math.max(m.x1,m.x2), y2: Math.max(m.y1,m.y2) });
+  for (const m of S.goodCircles) {
+    const r = toR(m);
+    svgAnn.append(svgEl('rect', { x: r.x1, y: r.y1, width: r.x2-r.x1, height: r.y2-r.y1,
+      fill: 'rgba(46,125,50,.15)', stroke: '#43d16a', 'stroke-width': 1.5,
+      'vector-effect': 'non-scaling-stroke' }));
+  }
+  for (const m of S.badCircles) {
+    const r = toR(m);
+    svgAnn.append(svgEl('rect', { x: r.x1, y: r.y1, width: r.x2-r.x1, height: r.y2-r.y1,
+      fill: 'rgba(183,28,28,.15)', stroke: '#ff5252', 'stroke-width': 1.5,
+      'vector-effect': 'non-scaling-stroke' }));
+  }
+  for (const m of S.missed) {
+    const r = toR(m);
+    svgAnn.append(svgEl('rect', { x: r.x1, y: r.y1, width: r.x2-r.x1, height: r.y2-r.y1,
+      fill: 'rgba(255,140,0,.15)', stroke: '#ff9a1f', 'stroke-width': 1.5,
+      'stroke-dasharray': '4 2', 'vector-effect': 'non-scaling-stroke' }));
   }
 }
 

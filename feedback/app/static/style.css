@@ -157,9 +157,13 @@ details summary { cursor: pointer; color: var(--blue-60); font-size: 13px; paddi
 .cmp-counts span { font-size: 12px; padding: 2px 7px; border-radius: 10px; background: var(--gray-5); }
 .cmp-run-list { max-height: 160px; overflow-y: auto; margin: 0 0 8px; border: 1px solid var(--border); border-radius: 4px; }
 .cmp-viewer { margin: 8px 0; border-radius: 4px; overflow: hidden; background: #111; }
+.cmp-toggle-row { padding: 4px 6px; background: rgba(0,0,0,.35); display: flex; }
+.cmp-ann-toggle { font-size: 11px; padding: 2px 8px; background: rgba(255,255,255,.12);
+                  border: 1px solid rgba(255,255,255,.25); border-radius: 3px; color: #ccc; cursor: pointer; }
+.cmp-ann-toggle:hover { background: rgba(255,255,255,.22); }
 .cmp-stage { position: relative; line-height: 0; }
 .cmp-img { width: 100%; image-rendering: pixelated; display: block; }
-.cmp-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.cmp-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 
 /* ── memory / evaluate ── */
 .lessons { background: var(--gray-5); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; min-height: 220px;
