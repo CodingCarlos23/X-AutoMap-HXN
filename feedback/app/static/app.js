@@ -405,6 +405,37 @@ function loadVlmResult(result) {
   renderAll(); layoutStage();
 }
 
+async function restoreAnnotationForRun(runTimestamp) {
+  if (!F.folderName || !F.element) return;
+  const saved = await api('GET', `/api/annotations?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}`);
+  if (saved.status !== 200 || !saved.found) {
+    S.marks = {}; S.missed = []; S.goodCircles = []; S.badCircles = [];
+    S.nextMiss = 1; S.nextGood = 1; S.nextBad = 1;
+    S.annotationRunTs = null;
+    renderAll(); return;
+  }
+  const toRect = m => m.x1 !== undefined ? m : { ...m, ...m.box };
+  if (saved.score?.vlm_run === runTimestamp) {
+    S.missed      = (saved.missed       || []).map(toRect);
+    S.goodCircles = (saved.good_circles || []).map(toRect);
+    S.badCircles  = (saved.bad_circles  || []).map(toRect);
+    S.nextMiss = S.missed.length + 1;
+    S.nextGood = S.goodCircles.length + 1;
+    S.nextBad  = S.badCircles.length + 1;
+    S.marks = {};
+    for (const item of (saved.items || []))
+      S.marks[item.box_id] = { verdict: item.verdict, reasons: item.reasons || [], comment: item.comment || '' };
+    S.annotationRunTs = runTimestamp;
+    const total = S.missed.length + S.goodCircles.length + S.badCircles.length;
+    if (total || Object.keys(S.marks).length) toast(`Restored ${Object.keys(S.marks).length} verdict(s) + ${total} circle(s).`);
+  } else {
+    S.marks = {}; S.missed = []; S.goodCircles = []; S.badCircles = [];
+    S.nextMiss = 1; S.nextGood = 1; S.nextBad = 1;
+    S.annotationRunTs = null;
+  }
+  renderAll();
+}
+
 let _vlmRunCache = [];   // last-fetched run list for the current element
 
 async function loadVlmRunHistory(folder, element, prefetched) {
@@ -424,8 +455,11 @@ async function loadVlmRunHistory(folder, element, prefetched) {
       <button style="margin-left:auto;padding:2px 8px;font-size:12px" data-ts="${esc(run.timestamp)}">Load</button>`;
     li.querySelector('button').onclick = async () => {
       const res = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(folder)}&element=${encodeURIComponent(element)}&file=${encodeURIComponent(run.file)}`);
-      if (res.status === 200) { loadVlmResult(res); document.querySelector('.tabs button[data-tab="review"]').click(); }
-      else toast(res.error || 'Failed to load run', true);
+      if (res.status === 200) {
+        loadVlmResult(res);
+        await restoreAnnotationForRun(res.timestamp);
+        document.querySelector('.tabs button[data-tab="review"]').click();
+      } else toast(res.error || 'Failed to load run', true);
     };
     ul.append(li);
   }
@@ -1092,7 +1126,7 @@ async function loadElement(el) {
     if (hist.status === 200 && hist.runs?.length > 0) {
       const run = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(_folder)}&element=${encodeURIComponent(_el)}&file=${encodeURIComponent(hist.runs[0].file)}`);
       if (F.element !== _el || F.folderName !== _folder) return;
-      if (run.status === 200) loadVlmResult(run);
+      if (run.status === 200) { loadVlmResult(run); await restoreAnnotationForRun(run.timestamp); }
     }
   } catch(e) { toast(`VLM history error: ${e.message}`, true); }
 }
