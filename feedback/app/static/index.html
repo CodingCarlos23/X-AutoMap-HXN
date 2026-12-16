@@ -27,6 +27,7 @@
     <button role="tab" data-tab="review">Review</button>
     <button role="tab" data-tab="memory">Memory</button>
     <button role="tab" data-tab="evaluate">Evaluate</button>
+    <button role="tab" data-tab="compare">Compare</button>
   </nav>
 </header>
 
@@ -257,6 +258,52 @@
   </div>
 
   <div id="eval-results" style="margin-top:14px;display:flex;flex-direction:column;gap:18px"></div>
+
+</main>
+
+<!-- ───────────────────────────── Compare ───────────────────────────── -->
+<main id="tab-compare" class="tab" hidden style="overflow:auto">
+
+  <!-- OpenCV config panel -->
+  <section class="card" id="cmp-config-card">
+    <h3>OpenCV Config <span class="mut" id="cmp-cfg-path" style="font-size:11px;font-family:monospace"></span></h3>
+    <p class="mut" style="font-size:12.5px;margin-bottom:8px">
+      Contour detection on the VLM input image (6× scale, 5× brightness).
+      Edit JSON below, save, then re-run OpenCV per element.
+    </p>
+    <textarea id="cmp-cfg-textarea" rows="8" style="width:100%;font-family:monospace;font-size:12px;resize:vertical;padding:6px;background:var(--surface-0);color:var(--text-primary);border:1px solid var(--border);border-radius:4px"></textarea>
+    <div class="row" style="margin-top:8px">
+      <button id="btn-cfg-save" class="primary">Save config</button>
+      <button id="btn-cfg-reset">Reset to default</button>
+      <span id="cmp-cfg-status" class="mut"></span>
+    </div>
+  </section>
+
+  <!-- run all button -->
+  <div style="display:flex;align-items:center;gap:10px">
+    <button class="primary" id="btn-cmp-run-all">Run OpenCV (all elements)</button>
+    <span class="mut" style="font-size:12.5px">Runs OpenCV Default + OpenCV + Dilation for every element that has VLM runs.</span>
+  </div>
+
+  <!-- element grid -->
+  <div id="cmp-no-folder" class="mut" style="text-align:center;padding:2rem">Open a folder and run VLM on some elements first, then come back here.</div>
+  <div id="cmp-elements" style="display:flex;flex-direction:column;gap:14px"></div>
+
+  <!-- export bar -->
+  <section class="card" id="cmp-export-card" hidden style="margin-top:4px">
+    <h3>Export benchmark report</h3>
+    <p class="mut" style="font-size:12.5px;margin-bottom:8px">
+      Saves a self-contained HTML to <code>benchmarks/runs/</code> and adds it to the runs index.
+    </p>
+    <div class="row">
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+        Label (optional) <input id="cmp-export-label" type="text" placeholder="e.g. first beamline run" style="font:inherit;padding:3px 7px;border:1px solid var(--border);border-radius:4px;background:var(--surface-0);color:var(--text-primary);width:220px">
+      </label>
+      <button class="primary" id="btn-cmp-export">Export benchmark</button>
+      <span id="cmp-export-status" class="mut"></span>
+    </div>
+    <div id="cmp-export-link" style="margin-top:6px;font-size:12.5px" hidden></div>
+  </section>
 
 </main>
 

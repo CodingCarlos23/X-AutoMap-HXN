@@ -182,6 +182,13 @@ details summary { cursor: pointer; color: var(--blue-60); font-size: 13px; paddi
 .eval-checklist { display: flex; flex-wrap: wrap; gap: 4px 0; margin-top: 4px; }
 .eval-checklist label { display:inline-flex;align-items:center;gap:5px;padding:3px 10px 3px 0;cursor:pointer;font-size:13px; }
 
+/* ── Compare tab ── */
+#tab-compare { max-width: 1500px; margin: 0 auto; padding: 1rem 1.25rem; display: flex; flex-direction: column; gap: 14px; }
+#tab-compare .cmp-col-grid { display: grid; grid-template-columns: repeat(4,1fr); gap: 10px; }
+#tab-compare .cmp-img-wrap { position: relative; aspect-ratio: 1; background: #111; border-radius: 3px; overflow: hidden; }
+#tab-compare .cmp-img-wrap img { width:100%;height:100%;object-fit:cover;display:block;image-rendering:pixelated; }
+@media (max-width: 900px) { #tab-compare .cmp-col-grid { grid-template-columns: 1fr; } }
+
 /* ── modal / toast / tooltip ── */
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: grid; place-items: center; z-index: 20; }
 .modal-box { background: var(--surface); border-radius: 8px; width: min(760px, 92vw); max-height: 86vh; display: flex; flex-direction: column; }

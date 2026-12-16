@@ -1,0 +1,14 @@
+{
+  "_description": "OpenCV contour-based blob detection for the Compare tab. Applied to the VLM input image (6x upscale, 5x brightness boost, ~900x900px for a 150x150 source TIFF). Boxes are returned in normalized 0-1 coords matching VLM run format. Edit values and click Save in the Compare tab, or reset to these defaults.",
+  "blur_kernel": 5,
+  "threshold_min": 25,
+  "min_area_px": 30,
+  "max_area_px": 40000,
+  "dilate_kernel": 0,
+  "_dilated_description": "Params for 'OpenCV + Dilation' column — runs on native 150x150 TIFF to match the main GUI pipeline.",
+  "dilated_kernel_size": 3,
+  "dilated_iterations": 2,
+  "dilated_threshold_min": 30,
+  "dilated_min_area_px": 1,
+  "dilated_max_area_px": 10000
+}

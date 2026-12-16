@@ -862,6 +862,12 @@ function bind() {
         if (p.id === target) p.removeAttribute('hidden'); else p.setAttribute('hidden', '');
       });
       if (t.dataset.tab === 'review') layoutStage();
+      if (t.dataset.tab === 'compare') initCompareTab().then(() => {
+        for (const elInfo of _cmpElements) {
+          if (elInfo.has_baseline || elInfo.has_memory || elInfo.has_opencv)
+            loadCmpPanels(elInfo.element);
+        }
+      });
       if (t.dataset.tab === 'memory') {
         updateAnnotationStatus();
         api('GET', '/api/lessons').then(applyLessons);
@@ -1047,6 +1053,7 @@ async function handleFolderPick(files) {
   for (const el of elements) sel.append(new Option(el, el));
   $('lbl-element').hidden = false;
   populateEvalElements();
+  refreshCmpElements();  // reset compare tab element list when folder changes
 
   $('data-badge').textContent = F.folderName || 'folder';
   $('data-badge').title = `${elements.length} elements · ${blobsJson ? 'boxes loaded' : 'no detection JSON'}`;
@@ -1492,5 +1499,252 @@ async function init() {
       $('prompt-quadrant-text').textContent = msg;
     }
   });
+
+  // Compare tab wiring
+  $('btn-cfg-save').addEventListener('click', saveCmpConfig);
+  $('btn-cfg-reset').addEventListener('click', resetCmpConfig);
+  $('btn-cmp-run-all').addEventListener('click', runAllOpencv);
+  $('btn-cmp-export').addEventListener('click', exportCompare);
 }
 init();
+
+/* ══════════════════════════════════════════════════════════════════
+   COMPARE TAB
+══════════════════════════════════════════════════════════════════ */
+
+// Called when the Compare tab becomes visible
+async function initCompareTab() {
+  await loadCmpConfig();
+  await refreshCmpElements();
+}
+
+// ── OpenCV config ─────────────────────────────────────────────────────────────
+
+async function loadCmpConfig() {
+  const res = await api('GET', '/api/opencv-config');
+  if (res.status !== 200) { toast('Could not load OpenCV config', true); return; }
+  $('cmp-cfg-textarea').value = JSON.stringify(res.config, null, 2);
+  $('cmp-cfg-path').textContent = res.path || '';
+  $('cmp-cfg-status').textContent = '';
+}
+
+async function saveCmpConfig() {
+  let cfg;
+  try { cfg = JSON.parse($('cmp-cfg-textarea').value); }
+  catch (e) { toast('Invalid JSON — fix the config first', true); return; }
+  const res = await api('POST', '/api/opencv-config-save', { config: cfg });
+  if (res.status === 200) {
+    toast('Config saved');
+    $('cmp-cfg-status').textContent = 'saved ✓';
+    setTimeout(() => $('cmp-cfg-status').textContent = '', 2500);
+  } else toast(res.error || 'Save failed', true);
+}
+
+async function resetCmpConfig() {
+  if (!confirm('Reset OpenCV config to built-in defaults?')) return;
+  const res = await api('POST', '/api/opencv-config-reset', {});
+  if (res.status === 200) {
+    $('cmp-cfg-textarea').value = JSON.stringify(res.config, null, 2);
+    toast('Config reset to defaults');
+  } else toast(res.error || 'Reset failed', true);
+}
+
+// ── Element grid ──────────────────────────────────────────────────────────────
+
+let _cmpElements = [];   // [{element, has_baseline, has_memory, has_opencv, has_cache}]
+
+async function refreshCmpElements() {
+  if (!F.folderName) {
+    $('cmp-no-folder').hidden = false;
+    $('cmp-elements').replaceChildren();
+    $('cmp-export-card').hidden = true;
+    return;
+  }
+  const res = await api('GET', `/api/compare-elements?folder=${encodeURIComponent(F.folderName)}`);
+  if (res.status !== 200) { toast('Could not list elements', true); return; }
+  _cmpElements = res.elements || [];
+
+  $('cmp-no-folder').hidden = _cmpElements.length > 0;
+  $('cmp-export-card').hidden = _cmpElements.length === 0;
+
+  const container = $('cmp-elements');
+  container.replaceChildren();
+  for (const elInfo of _cmpElements) {
+    container.appendChild(buildCmpElementCard(elInfo));
+  }
+}
+
+function buildCmpElementCard(elInfo) {
+  const el = elInfo.element;
+  const color = ELEMENT_COLORS[el] || '#888';
+
+  const card = document.createElement('section');
+  card.className = 'card';
+  card.id = `cmp-el-${el}`;
+  card.innerHTML = `
+<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
+  <i style="display:inline-block;width:11px;height:11px;border-radius:50%;background:${color}"></i>
+  <h3 style="margin:0">${esc(el)}</h3>
+  <span class="cmp-ocv-status mut" style="margin-left:auto;font-size:12px"></span>
+</div>
+<div class="cmp-col-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px">
+  ${cmpPanel('OpenCV Default',    el, 'opencv',        elInfo.has_opencv)}
+  ${cmpPanel('OpenCV + Dilation', el, 'opencv_dilated', elInfo.has_opencv_dilated)}
+  ${cmpPanel('VLM Baseline',      el, 'baseline',      elInfo.has_baseline)}
+  ${cmpPanel('VLM + Memory',      el, 'memory',        elInfo.has_memory)}
+</div>`;
+
+  return card;
+}
+
+function cmpPanel(title, el, type, hasData) {
+  return `
+<div class="cmp-panel-wrap">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+    <span style="font-weight:700;font-size:12.5px">${title}</span>
+    <span class="cmp-count-${type}-${el} mut" style="font-size:11.5px;font-family:monospace">
+      ${hasData ? '(loading…)' : '—'}
+    </span>
+  </div>
+  <div class="cmp-img-wrap" id="cmp-${type}-${el}"
+       style="position:relative;aspect-ratio:1;background:#111;border-radius:3px;overflow:hidden">
+    ${hasData
+      ? '<div class="mut" style="display:flex;align-items:center;justify-content:center;height:100%;font-size:11px">loading…</div>'
+      : `<div class="mut" style="display:flex;align-items:center;justify-content:center;height:100%;font-size:11px">${type === 'opencv' ? 'click Run OpenCV' : 'no run yet'}</div>`
+    }
+  </div>
+</div>`;
+}
+
+// Load all panel images for an element
+async function loadCmpPanels(el, forceOpencv = false) {
+  // Load VLM image (for opencv-default, baseline, memory) and native image (for dilated) in parallel
+  const [imgVlmRes, imgNativeRes, ocvRes, ocvdRes] = await Promise.all([
+    api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=vlm`),
+    api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=original`),
+    api('GET', `/api/opencv-detect?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}${forceOpencv ? '&force=1' : ''}`),
+    api('GET', `/api/opencv-detect-dilated?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}${forceOpencv ? '&force=1' : '&force=1'}`),
+  ]);
+  const imgSrc   = imgVlmRes.status    === 200 ? imgVlmRes.image    : null;
+  const imgNative = imgNativeRes.status === 200 ? imgNativeRes.image : imgSrc;
+  const ocvBoxes  = (ocvRes.status  === 200) ? ocvRes.boxes  : [];
+  const ocvdBoxes = (ocvdRes.status === 200) ? ocvdRes.boxes : [];
+
+  // Load baseline + memory run summaries
+  const baseRes = await api('GET', `/api/vlm-runs?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}`);
+  const memRes  = await api('GET', `/api/vlm-runs-memory?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}`);
+
+  const baseRun = baseRes.status === 200 && baseRes.runs?.length ? baseRes.runs[0] : null;
+  const memRun  = memRes.status  === 200 && memRes.runs?.length  ? memRes.runs[0]  : null;
+
+  let baseBoxes = [], memBoxes = [];
+  if (baseRun?.file) {
+    const r = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&file=${encodeURIComponent(baseRun.file)}`);
+    if (r.status === 200) baseBoxes = r.boxes || [];
+  }
+  if (memRun?.file) {
+    const r = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&file=${encodeURIComponent(memRun.file)}`);
+    if (r.status === 200) memBoxes = r.boxes || [];
+  }
+
+  renderCmpPanel(`cmp-opencv-${el}`,         `cmp-count-opencv-${el}`,         imgSrc,    ocvBoxes,  '#ffd200');
+  renderCmpPanel(`cmp-opencv_dilated-${el}`, `cmp-count-opencv_dilated-${el}`, imgNative, ocvdBoxes, '#ffd200');
+  renderCmpPanel(`cmp-baseline-${el}`,       `cmp-count-baseline-${el}`,       imgSrc,    baseBoxes, '#ffd200');
+  renderCmpPanel(`cmp-memory-${el}`,         `cmp-count-memory-${el}`,         imgSrc,    memBoxes,  '#ffd200');
+}
+
+function renderCmpPanel(wrapId, countId, imgSrc, boxes, color) {
+  const wrap = $(wrapId);
+  if (!wrap) return;
+  const countEl = document.querySelector(`.${countId}`) || document.getElementById(countId);
+
+  const svgNS = 'http://www.w3.org/2000/svg';
+  wrap.replaceChildren();
+
+  if (imgSrc) {
+    const img = document.createElement('img');
+    img.src = imgSrc;
+    img.style.cssText = 'width:100%;height:100%;object-fit:cover;display:block;image-rendering:pixelated';
+    wrap.appendChild(img);
+  } else {
+    const ph = document.createElement('div');
+    ph.className = 'mut';
+    ph.style.cssText = 'display:flex;align-items:center;justify-content:center;height:100%;font-size:11px';
+    ph.textContent = 'no image cached';
+    wrap.appendChild(ph);
+  }
+
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('viewBox', '0 0 1 1');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.style.cssText = 'position:absolute;inset:0;width:100%;height:100%';
+  for (const b of boxes) {
+    const r = document.createElementNS(svgNS, 'rect');
+    r.setAttribute('x', b.x1); r.setAttribute('y', b.y1);
+    r.setAttribute('width', b.x2 - b.x1); r.setAttribute('height', b.y2 - b.y1);
+    r.setAttribute('style', `fill:none;stroke:${color};stroke-width:2px;vector-effect:non-scaling-stroke`);
+    svg.appendChild(r);
+  }
+  wrap.appendChild(svg);
+
+  if (countEl) countEl.textContent = `${boxes.length} boxes`;
+}
+
+async function runOpencvForElement(el) {
+  const card = $(`cmp-el-${el}`);
+  const statusEl = card?.querySelector('.cmp-ocv-status');
+  if (statusEl) statusEl.textContent = 'running…';
+  await loadCmpPanels(el, true);
+  if (statusEl) statusEl.textContent = '';
+}
+
+async function runAllOpencv() {
+  if (!F.folderName || !_cmpElements.length) {
+    toast('Open a folder first', true); return;
+  }
+  const btn = $('btn-cmp-run-all');
+  btn.disabled = true;
+  btn.textContent = 'Running…';
+
+  for (const elInfo of _cmpElements) {
+    const statusEl = $(`cmp-el-${elInfo.element}`)?.querySelector('.cmp-ocv-status');
+    if (statusEl) statusEl.textContent = '…';
+    await runOpencvForElement(elInfo.element);
+    if (statusEl) statusEl.textContent = '';
+  }
+
+  btn.disabled = false;
+  btn.textContent = 'Run OpenCV (all elements)';
+  toast('OpenCV done for all elements');
+}
+
+// ── Export ────────────────────────────────────────────────────────────────────
+
+async function exportCompare() {
+  if (!F.folderName || !_cmpElements.length) {
+    toast('No elements loaded — open a folder first', true); return;
+  }
+  const btn = $('btn-cmp-export');
+  const statusEl = $('cmp-export-status');
+  const linkEl   = $('cmp-export-link');
+  btn.disabled = true;
+  statusEl.textContent = 'exporting…';
+  linkEl.hidden = true;
+
+  const elements = _cmpElements.map(e => e.element);
+  const label    = $('cmp-export-label').value.trim();
+  const res = await api('POST', '/api/export-compare', { folder_name: F.folderName, elements, label });
+
+  btn.disabled = false;
+  if (res.status === 200) {
+    statusEl.textContent = 'done ✓';
+    toast('Benchmark exported');
+    linkEl.hidden = false;
+    linkEl.innerHTML = `Saved to: <code style="font-family:monospace">${esc(res.path)}</code>
+      &nbsp;—&nbsp; view it at <a href="../../../benchmarks/runs/index.html" target="_blank">benchmark runs index</a>`;
+    setTimeout(() => statusEl.textContent = '', 3000);
+  } else {
+    statusEl.textContent = 'failed';
+    toast(res.error || 'Export failed', true);
+  }
+}

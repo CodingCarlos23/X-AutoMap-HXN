@@ -36,6 +36,23 @@ MEMORY      = FEEDBACK / "memory"
 RUNS        = REPO / "benchmarks" / "runs"
 CACHE       = FEEDBACK / "cache"
 VLM_RUNS    = FEEDBACK / "vlm_runs"
+CONFIGS     = FEEDBACK / "configs"
+OPENCV_CFG  = CONFIGS / "opencv_default.json"
+
+OPENCV_DEFAULT = {
+    "_description": "OpenCV contour-based blob detection on VLM input image (6× scale, 5× brightness).",
+    "blur_kernel": 5,
+    "threshold_min": 25,
+    "min_area_px": 30,
+    "max_area_px": 40000,
+    "dilate_kernel": 0,
+    "_dilated_description": "Params for 'OpenCV + Dilation' column — runs on native 150x150 TIFF to match the main GUI pipeline.",
+    "dilated_kernel_size": 3,
+    "dilated_iterations": 2,
+    "dilated_threshold_min": 30,
+    "dilated_min_area_px": 1,
+    "dilated_max_area_px": 10000,
+}
 
 # ── VLM constants ─────────────────────────────────────────────────────────────
 CLAUDE_MODEL       = "claude-sonnet-5-5"
@@ -1084,6 +1101,502 @@ def get_compare(query, body):
     return 200, {"ok": True, "baseline": baseline, "memory": memory}
 
 
+# ── Compare tab: OpenCV config ────────────────────────────────────────────────
+
+def _load_opencv_cfg():
+    if OPENCV_CFG.exists():
+        try:
+            return json.loads(OPENCV_CFG.read_text())
+        except Exception:
+            pass
+    return OPENCV_DEFAULT.copy()
+
+
+def opencv_config(query, body):
+    """GET /api/opencv-config — return current config + file path."""
+    cfg = _load_opencv_cfg()
+    return 200, {
+        "ok":         True,
+        "config":     cfg,
+        "path":       str(OPENCV_CFG.relative_to(REPO)),
+        "is_default": not OPENCV_CFG.exists(),
+    }
+
+
+def opencv_config_save(query, body):
+    """POST /api/opencv-config-save  body: {config: {...}}"""
+    if not body or "config" not in body:
+        return 400, {"ok": False, "error": "body must contain 'config'"}
+    cfg = body["config"]
+    CONFIGS.mkdir(parents=True, exist_ok=True)
+    OPENCV_CFG.write_text(json.dumps(cfg, indent=2))
+    return 200, {"ok": True, "config": cfg}
+
+
+def opencv_config_reset(query, body):
+    """POST /api/opencv-config-reset — restore factory defaults."""
+    CONFIGS.mkdir(parents=True, exist_ok=True)
+    OPENCV_CFG.write_text(json.dumps(OPENCV_DEFAULT, indent=2))
+    return 200, {"ok": True, "config": OPENCV_DEFAULT.copy()}
+
+
+def opencv_detect(query, body):
+    """GET /api/opencv-detect?folder=&element=&force=0
+    Runs contour detection on the cached VLM input PNG.
+    Returns boxes in normalized 0-1 coords (same as VLM runs).
+    Caches result to cache/{folder}/{element}_opencv.json.
+    """
+    folder  = query.get("folder", "")
+    element = query.get("element", "")
+    force   = query.get("force", "0") == "1"
+    if not folder or not element:
+        return 400, {"ok": False, "error": "folder and element required"}
+
+    cache_file = CACHE / folder / f"{element}_opencv.json"
+    if cache_file.exists() and not force:
+        try:
+            d = json.loads(cache_file.read_text())
+            return 200, {"ok": True, "boxes": d["boxes"], "cached": True,
+                         "config": d.get("config", {}), "count": len(d["boxes"])}
+        except Exception:
+            pass
+
+    vlm_png = CACHE / folder / f"{element}_vlm.png"
+    if not vlm_png.exists():
+        return 404, {"ok": False, "error": "VLM input image not cached — open folder and load element first."}
+    native_png = CACHE / folder / f"{element}.png"
+    if not native_png.exists():
+        return 404, {"ok": False, "error": "Native PNG not cached."}
+
+    try:
+        import cv2
+        import numpy as np
+        from PIL import Image as PILImage
+
+        with PILImage.open(native_png) as im:
+            W_native, H_native = im.size
+
+        img = cv2.imread(str(vlm_png))
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        H_vlm, W_vlm = gray.shape
+
+        cfg = _load_opencv_cfg()
+
+        blur_k = int(cfg.get("blur_kernel", 5))
+        if blur_k > 0:
+            if blur_k % 2 == 0:
+                blur_k += 1
+            gray = cv2.GaussianBlur(gray, (blur_k, blur_k), 0)
+
+        dilate_k = int(cfg.get("dilate_kernel", 0))
+        if dilate_k > 0:
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (dilate_k, dilate_k))
+            gray = cv2.dilate(gray, kernel, iterations=1)
+
+        thresh_min = int(cfg.get("threshold_min", 25))
+        _, binary = cv2.threshold(gray, thresh_min, 255, cv2.THRESH_BINARY)
+
+        contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        min_area = float(cfg.get("min_area_px", 30))
+        max_area = float(cfg.get("max_area_px", 40000))
+
+        boxes = []
+        for k, cnt in enumerate(contours, start=1):
+            area = cv2.contourArea(cnt)
+            if area < min_area or area > max_area:
+                continue
+            x, y, w, h = cv2.boundingRect(cnt)
+            boxes.append({
+                "id":         f"OCV_{k}",
+                "element":    element,
+                "x1":         round(x / W_vlm, 4),
+                "y1":         round(y / H_vlm, 4),
+                "x2":         round((x + w) / W_vlm, 4),
+                "y2":         round((y + h) / H_vlm, 4),
+                "confidence": "high",
+                "area_px":    round(area),
+            })
+
+        result = {
+            "folder": folder, "element": element,
+            "image_shape": [H_native, W_native],
+            "vlm_image_shape": [H_vlm, W_vlm],
+            "config": cfg, "boxes": boxes,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+        }
+        cache_file.write_text(json.dumps(result, indent=2))
+        print(f"[opencv] {element}: {len(boxes)} boxes", flush=True)
+        return 200, {"ok": True, "boxes": boxes, "cached": False,
+                     "config": cfg, "count": len(boxes)}
+
+    except Exception as e:
+        import traceback
+        print(f"[opencv] ERROR: {traceback.format_exc()}", flush=True)
+        return 500, {"ok": False, "error": str(e)}
+
+
+def opencv_detect_dilated(query, body):
+    """GET /api/opencv-detect-dilated?folder=&element=&force=0
+    Runs normalize + morphological dilation + contour detection on the native TIFF,
+    matching the main AutoMap GUI pipeline exactly.
+    Caches to cache/{folder}/{element}_opencv_dilated.json.
+    """
+    folder  = query.get("folder", "")
+    element = query.get("element", "")
+    force   = query.get("force", "0") == "1"
+    if not folder or not element:
+        return 400, {"ok": False, "error": "folder and element required"}
+
+    cache_file = CACHE / folder / f"{element}_opencv_dilated.json"
+    if cache_file.exists() and not force:
+        try:
+            d = json.loads(cache_file.read_text())
+            return 200, {"ok": True, "boxes": d["boxes"], "cached": True,
+                         "config": d.get("config", {}), "count": len(d["boxes"])}
+        except Exception:
+            pass
+
+    tiff_path = CACHE / folder / f"{element}.tiff"
+    if not tiff_path.exists():
+        return 404, {"ok": False, "error": "Native TIFF not cached — open folder and load element first."}
+
+    try:
+        import cv2
+        import numpy as np
+        import tifffile
+
+        cfg = _load_opencv_cfg()
+        kernel_size  = int(cfg.get("dilated_kernel_size",  3))
+        iterations   = int(cfg.get("dilated_iterations",   2))
+        thresh_min   = int(cfg.get("dilated_threshold_min", 30))
+        min_area     = float(cfg.get("dilated_min_area_px",  5))
+        max_area     = float(cfg.get("dilated_max_area_px",  10000))
+
+        # Load native TIFF and normalize (GUI pipeline — matches normalize_and_dilate in utils.py)
+        arr = tifffile.imread(str(tiff_path)).astype(np.float32)
+        arr = np.nan_to_num(arr)
+        norm = cv2.normalize(arr, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+        H, W = norm.shape[:2]
+
+        # Morphological dilation — matches GUI normalize_and_dilate()
+        kernel  = np.ones((kernel_size, kernel_size), np.uint8)
+        dilated = cv2.dilate(norm, kernel, iterations=iterations)
+
+        # Threshold + contours on dilated image
+        _, binary = cv2.threshold(dilated, thresh_min, 255, cv2.THRESH_BINARY)
+        contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        boxes = []
+        for k, cnt in enumerate(contours, start=1):
+            area = cv2.contourArea(cnt)
+            if area < min_area or area > max_area:
+                continue
+            x, y, w, h = cv2.boundingRect(cnt)
+            boxes.append({
+                "id":         f"OCVD_{k}",
+                "element":    element,
+                "x1":         round(x / W, 4),
+                "y1":         round(y / H, 4),
+                "x2":         round((x + w) / W, 4),
+                "y2":         round((y + h) / H, 4),
+                "confidence": "high",
+                "area_px":    round(area),
+            })
+
+        used_cfg = {
+            "dilated_kernel_size": kernel_size, "dilated_iterations": iterations,
+            "dilated_threshold_min": thresh_min,
+            "dilated_min_area_px": min_area, "dilated_max_area_px": max_area,
+        }
+        result = {
+            "folder": folder, "element": element,
+            "image_shape": [H, W], "config": used_cfg, "boxes": boxes,
+            "timestamp": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+        }
+        cache_file.write_text(json.dumps(result, indent=2))
+        print(f"[opencv-dilated] {element}: {len(boxes)} boxes", flush=True)
+        return 200, {"ok": True, "boxes": boxes, "cached": False,
+                     "config": used_cfg, "count": len(boxes)}
+
+    except Exception as e:
+        import traceback
+        print(f"[opencv-dilated] ERROR: {traceback.format_exc()}", flush=True)
+        return 500, {"ok": False, "error": str(e)}
+
+
+def compare_elements(query, body):
+    """GET /api/compare-elements?folder= — list elements that have VLM runs in this folder."""
+    folder = query.get("folder", "")
+    if not folder:
+        return 400, {"ok": False, "error": "folder required"}
+    base = VLM_RUNS / folder
+    if not base.exists():
+        return 200, {"ok": True, "elements": []}
+    elements = sorted(p.name for p in base.iterdir() if p.is_dir())
+    # For each, also report whether opencv cache exists
+    result = []
+    for el in elements:
+        has_baseline = any((base / el / "baseline").glob("*.json")) if (base / el / "baseline").exists() else False
+        has_memory   = any((base / el / "memory").glob("*.json"))   if (base / el / "memory").exists()   else False
+        has_opencv        = (CACHE / folder / f"{el}_opencv.json").exists()
+        has_opencv_dilated = (CACHE / folder / f"{el}_opencv_dilated.json").exists()
+        has_cache         = (CACHE / folder / f"{el}_vlm.png").exists()
+        result.append({
+            "element":           el,
+            "has_baseline":      has_baseline,
+            "has_memory":        has_memory,
+            "has_opencv":        has_opencv,
+            "has_opencv_dilated": has_opencv_dilated,
+            "has_cache":         has_cache,
+        })
+    return 200, {"ok": True, "elements": result}
+
+
+# ── Compare tab: HTML report export ───────────────────────────────────────────
+
+def _boxes_to_svg_rects(boxes, color, opacity=1.0):
+    """Return SVG <rect> elements for a list of boxes in 0-1 coords."""
+    rects = []
+    for b in boxes:
+        x1, y1, x2, y2 = b["x1"], b["y1"], b["x2"], b["y2"]
+        rects.append(
+            f'<rect x="{x1}" y="{y1}" width="{x2-x1}" height="{y2-y1}" '
+            f'style="fill:none;stroke:{color};stroke-width:2px;'
+            f'stroke-opacity:{opacity};vector-effect:non-scaling-stroke"/>'
+        )
+    return "\n".join(rects)
+
+
+def _build_compare_html(element_data, folder, ts, label):
+    date_str = ts[:10].replace("T", " ")
+    label_str = f" — {label}" if label else ""
+
+    element_sections = []
+    for ed in element_data:
+        el   = ed["element"]
+        img  = ed.get("img_b64", "")
+        ocv  = ed["opencv"]
+        base = ed["baseline"]
+        mem  = ed["memory"]
+        img_src = f"data:image/png;base64,{img}" if img else ""
+
+        def panel(title, boxes, color, ts_label=""):
+            svg_rects = _boxes_to_svg_rects(boxes, color)
+            ts_note = f'<div class="ts">{ts_label}</div>' if ts_label else ""
+            return f"""
+<div class="col">
+  <div class="col-hdr">
+    <span class="col-title">{title}</span>
+    <span class="col-count">{len(boxes)} boxes</span>
+  </div>
+  {ts_note}
+  <div class="img-wrap">
+    {'<img src="' + img_src + '" alt="' + el + '">' if img_src else '<div class="no-img">no image</div>'}
+    <svg viewBox="0 0 1 1" preserveAspectRatio="none" class="box-overlay">
+      {svg_rects}
+    </svg>
+  </div>
+</div>"""
+
+        ocvd = ed["opencv_dilated"]
+        ocv_panel   = panel("OpenCV Default",      ocv["boxes"],  "#ffd200", "")
+        ocvd_panel  = panel("OpenCV + Dilation",   ocvd["boxes"], "#ffd200", "")
+        base_panel  = panel("VLM Baseline",        base["boxes"], "#ffd200", base.get("ts", ""))
+        mem_panel   = panel("VLM + Memory",        mem["boxes"],  "#ffd200", mem.get("ts",  ""))
+
+        element_sections.append(f"""
+<section class="el-section">
+  <h2><span class="el-dot" style="background:{_el_color(el)}"></span>{el}</h2>
+  <div class="col-grid">
+    {ocv_panel}
+    {ocvd_panel}
+    {base_panel}
+    {mem_panel}
+  </div>
+</section>""")
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare: {folder}{label_str} — {ts[:15]}</title>
+<style>
+:root {{
+  --blue-70:#1a4480; --blue-60:#005ea2;
+  --surface-0:#f0f0f0; --surface-1:#ffffff; --border:#dfe1e2;
+  --text-primary:#1b1b1b; --text-secondary:#565c65; --text-muted:#71767a;
+  --font-sans:"Public Sans",system-ui,-apple-system,sans-serif;
+  --font-mono:"Roboto Mono","Courier New",monospace;
+}}
+@media (prefers-color-scheme:dark){{
+  :root{{--surface-0:#121211;--surface-1:#1a1a19;--border:#383835;
+         --text-primary:#f0efec;--text-secondary:#c3c2b7;--text-muted:#9a998f;}}
+}}
+*,*::before,*::after{{box-sizing:border-box;margin:0;padding:0}}
+body{{font-family:var(--font-sans);background:var(--surface-0);color:var(--text-primary);font-size:14px;line-height:1.5}}
+header{{background:var(--blue-70);color:#fff;padding:1.5rem}}
+header .agency{{font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;opacity:.75}}
+header h1{{font-size:1.6rem}}
+header .meta{{opacity:.8;font-size:.88rem;margin-top:.2rem}}
+nav{{background:var(--blue-60);padding:0 1.5rem}}
+nav a{{color:rgba(255,255,255,.85);text-decoration:none;padding:.6rem 1rem;font-size:.875rem;font-weight:600;display:inline-block}}
+nav a:hover{{color:#fff}}
+main{{max-width:1600px;margin:0 auto;padding:1.25rem 1.5rem}}
+.el-section{{background:var(--surface-1);border:1px solid var(--border);border-left:4px solid var(--blue-60);
+             border-radius:6px;margin-bottom:1.5rem;padding:1rem 1.25rem}}
+.el-section h2{{font-size:1rem;font-weight:700;color:var(--blue-70);display:flex;align-items:center;gap:.5rem;margin-bottom:.9rem}}
+.el-dot{{width:11px;height:11px;border-radius:50%;flex-shrink:0}}
+.col-grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:.75rem}}
+.col{{display:flex;flex-direction:column;gap:.35rem}}
+.col-hdr{{display:flex;justify-content:space-between;align-items:center}}
+.col-title{{font-weight:700;font-size:.85rem}}
+.col-count{{font-size:.78rem;font-family:var(--font-mono);color:var(--text-muted)}}
+.ts{{font-size:.7rem;color:var(--text-muted);font-family:var(--font-mono)}}
+.img-wrap{{position:relative;width:100%;aspect-ratio:1;background:#111;border-radius:3px;overflow:hidden}}
+.img-wrap img{{width:100%;height:100%;object-fit:cover;display:block;image-rendering:pixelated}}
+.no-img{{width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,.3);font-size:.8rem}}
+.box-overlay{{position:absolute;inset:0;width:100%;height:100%}}
+footer{{background:var(--blue-70);color:rgba(255,255,255,.65);text-align:center;padding:1.25rem;font-size:.84rem;margin-top:2rem}}
+@media(max-width:900px){{.col-grid{{grid-template-columns:1fr}}}}
+</style>
+</head>
+<body>
+<header>
+  <div class="agency">Brookhaven National Laboratory — HXN Beamline</div>
+  <h1>Method Comparison{label_str}</h1>
+  <div class="meta">Folder: {folder} &mdash; {len(element_data)} elements &mdash; {date_str}</div>
+</header>
+<nav><a href="../index.html">&#8592; Benchmark runs</a></nav>
+<main>
+{''.join(element_sections)}
+</main>
+<footer>HXN AutoMap &mdash; Compare tab export &mdash; {ts}</footer>
+</body>
+</html>"""
+
+
+def _el_color(el):
+    colors = {
+        'Fe': '#ff5a4d', 'Ca': '#46d96b', 'S': '#4da3ff', 'Ti': '#ffd84d',
+        'K': '#d36bff', 'Si': '#4de3e3', 'Al': '#ff9040', 'Ba': '#b8e840',
+        'Cl': '#ff40b8', 'Cr': '#40e8b8', 'Mg': '#ffa0c8', 'Mn': '#c040ff',
+        'Ni': '#40b0ff', 'P': '#e8c040',
+    }
+    return colors.get(el, '#888888')
+
+
+def _inject_runs_index_row(run_name, folder, elements, ts, label):
+    """Prepend a row for this compare run into benchmarks/runs/index.html."""
+    index_path = RUNS / "index.html"
+    if not index_path.exists():
+        return
+    try:
+        html = index_path.read_text(encoding="utf-8")
+        date_str = f"{ts[:4]}-{ts[4:6]}-{ts[6:8]}T{ts[9:11]}:{ts[11:13]}:{ts[13:15]}"
+        el_str   = ", ".join(elements[:6]) + ("…" if len(elements) > 6 else "")
+        label_part = f"<div class=\"sub\">{label}</div>" if label else ""
+        new_row = (
+            f'<tr><td><a href="{run_name}/index.html">{run_name}</a>'
+            f'{label_part}</td>'
+            f'<td>{date_str}</td><td>—</td><td>{folder}</td>'
+            f'<td>—</td><td>—</td><td>—</td><td>—</td>'
+            f'<td>Compare: OpenCV · VLM Baseline · VLM+Memory &mdash; {el_str}</td></tr>\n'
+        )
+        # Insert after the header <tr> (first </tr> in the table)
+        insert_at = html.find("</tr>\n<tr>")
+        if insert_at == -1:
+            insert_at = html.find("</tr>")
+        if insert_at != -1:
+            html = html[:insert_at + 5] + "\n" + new_row + html[insert_at + 5:]
+            index_path.write_text(html, encoding="utf-8")
+    except Exception as e:
+        print(f"[compare] could not update runs index: {e}", flush=True)
+
+
+def export_compare(query, body):
+    """POST /api/export-compare  body: {folder_name, elements: [...], label?}"""
+    if not body:
+        return 400, {"ok": False, "error": "empty body"}
+    folder   = body.get("folder_name", "")
+    elements = body.get("elements", [])
+    label    = body.get("label", "")
+    if not folder or not elements:
+        return 400, {"ok": False, "error": "folder_name and elements required"}
+
+    ts       = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_name = f"{ts[:15]}_compare_{folder}"
+    run_dir  = RUNS / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    element_data = []
+    for element in elements:
+        vlm_png = CACHE / folder / f"{element}_vlm.png"
+        img_b64 = ""
+        if vlm_png.exists():
+            img_b64 = base64.b64encode(vlm_png.read_bytes()).decode()
+
+        def _latest_boxes(subdir):
+            d = VLM_RUNS / folder / element / subdir
+            if not d.exists():
+                return [], ""
+            for p in sorted(d.glob("*.json"), reverse=True):
+                try:
+                    data = json.loads(p.read_text())
+                    return data.get("boxes", []), data.get("timestamp", "")
+                except Exception:
+                    pass
+            return [], ""
+
+        def _latest_baseline_boxes():
+            base = VLM_RUNS / folder / element
+            for sub in ("baseline", ""):
+                search = base / sub if sub else base
+                if not search.exists():
+                    continue
+                for p in sorted(search.glob("*.json"), reverse=True):
+                    try:
+                        d = json.loads(p.read_text())
+                        if "memory" not in d.get("method", ""):
+                            return d.get("boxes", []), d.get("timestamp", "")
+                    except Exception:
+                        pass
+            return [], ""
+
+        opencv_boxes, opencv_dilated_boxes = [], []
+        for key, out in [("_opencv", opencv_boxes), ("_opencv_dilated", opencv_dilated_boxes)]:
+            p = CACHE / folder / f"{element}{key}.json"
+            if p.exists():
+                try:
+                    out.extend(json.loads(p.read_text()).get("boxes", []))
+                except Exception:
+                    pass
+
+        baseline_boxes, baseline_ts = _latest_baseline_boxes()
+        memory_boxes,   memory_ts   = _latest_boxes("memory")
+
+        element_data.append({
+            "element":        element,
+            "img_b64":        img_b64,
+            "opencv":         {"boxes": opencv_boxes},
+            "opencv_dilated": {"boxes": opencv_dilated_boxes},
+            "baseline":       {"boxes": baseline_boxes, "ts": baseline_ts},
+            "memory":         {"boxes": memory_boxes,   "ts": memory_ts},
+        })
+
+    html = _build_compare_html(element_data, folder, ts, label)
+    (run_dir / "index.html").write_text(html, encoding="utf-8")
+    _inject_runs_index_row(run_name, folder, elements, ts, label)
+    print(f"[compare] exported {run_name} ({len(elements)} elements)", flush=True)
+
+    return 200, {
+        "ok":      True,
+        "run_name": run_name,
+        "path":    str((run_dir / "index.html").relative_to(REPO)),
+    }
+
+
 ROUTES = {
     ("GET",  "/api/runs"):               list_runs,
     ("GET",  "/api/run"):                load_run,
@@ -1102,6 +1615,14 @@ ROUTES = {
     ("GET",  "/api/compare"):            get_compare,
     ("POST", "/api/lessons/refinement"): refine_prompt,
     ("POST", "/api/evaluate"):           evaluate,
+    # Compare tab
+    ("GET",  "/api/opencv-config"):       opencv_config,
+    ("POST", "/api/opencv-config-save"):  opencv_config_save,
+    ("POST", "/api/opencv-config-reset"): opencv_config_reset,
+    ("GET",  "/api/opencv-detect"):         opencv_detect,
+    ("GET",  "/api/opencv-detect-dilated"): opencv_detect_dilated,
+    ("GET",  "/api/compare-elements"):      compare_elements,
+    ("POST", "/api/export-compare"):      export_compare,
 }
 
 
