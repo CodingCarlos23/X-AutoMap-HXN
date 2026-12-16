@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AutoMap Web — HXN</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <b>AutoMap Web</b>
+    <span>HXN · OpenCV detection + VLM cleanup</span>
+  </div>
+  <span class="badge" id="status-badge">no config</span>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="config" aria-selected="true">Config</button>
+    <button role="tab" data-tab="detections">Detections</button>
+    <button role="tab" data-tab="material">Material</button>
+    <button role="tab" data-tab="vlm">VLM Cleanup</button>
+  </nav>
+</header>
+
+<!-- ── Config ── -->
+<main id="tab-config" class="tab">
+  <div class="config-grid">
+
+    <section class="card">
+      <h3>Config file</h3>
+      <p class="mut" style="font-size:12.5px;margin:0 0 8px">Select a JSON config from benchmarks/configs/</p>
+      <select id="config-select"><option value="">— loading configs —</option></select>
+      <div class="kv" id="config-info" style="margin-top:12px">
+        <span>Sample dir</span><span id="ci-sample" class="mut">—</span>
+        <span>Cleanup model</span><span id="ci-model" class="mut">—</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Run pipeline</h3>
+      <p class="mut" style="font-size:12.5px;margin:0 0 10px">
+        Step 1-2 runs OpenCV detection + material library (no API calls).<br>
+        Step 3 sends the composite + boxes to Claude for cleanup.
+      </p>
+      <div class="row">
+        <button class="primary" id="btn-detect" disabled>Run detection (steps 1-2)</button>
+        <button id="btn-vlm" disabled>Run VLM cleanup (step 3)</button>
+        <span id="run-status" class="mut"></span>
+      </div>
+      <div id="run-progress" hidden style="margin-top:10px">
+        <div class="bar"><i id="run-progress-fill" style="width:0%"></i></div>
+        <p class="mut" id="run-progress-label" style="font-size:12.5px;margin:4px 0 0"></p>
+      </div>
+    </section>
+
+  </div>
+</main>
+
+<!-- ── Detections ── -->
+<main id="tab-detections" class="tab" hidden>
+  <div class="detect-layout">
+    <section class="card" style="align-self:start">
+      <h3>Elements</h3>
+      <ul class="element-list" id="element-list">
+        <li class="mut">Run detection first.</li>
+      </ul>
+    </section>
+    <section class="card">
+      <h3>OpenCV boxes <span class="mut" id="detect-el-label"></span></h3>
+      <div class="stats-row" id="detect-stats" hidden></div>
+      <div class="viewer-wrap" id="detect-viewer">
+        <img id="detect-img" alt="detection result">
+      </div>
+    </section>
+  </div>
+</main>
+
+<!-- ── Material ── -->
+<main id="tab-material" class="tab" hidden>
+  <section class="card">
+    <h3>Material library regions</h3>
+    <p class="mut" style="font-size:12.5px;margin:0 0 8px">
+      All-element composite with union regions numbered R1, R2… labelled with library material matches.
+    </p>
+    <div class="stats-row" id="material-stats" hidden></div>
+    <div class="viewer-wrap" id="material-viewer">
+      <img id="material-img" alt="material library result">
+    </div>
+  </section>
+</main>
+
+<!-- ── VLM Cleanup ── -->
+<main id="tab-vlm" class="tab" hidden>
+  <section class="card">
+    <h3>VLM cleanup result</h3>
+    <p class="mut" id="vlm-summary" style="font-size:12.5px;margin:0 0 8px">Run VLM cleanup to see results.</p>
+    <div class="stats-row" id="vlm-stats" hidden></div>
+    <div class="viewer-wrap" id="vlm-viewer">
+      <img id="vlm-img" alt="VLM cleanup result">
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>

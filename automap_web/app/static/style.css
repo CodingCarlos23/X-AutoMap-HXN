@@ -1,0 +1,77 @@
+/* AutoMap Web — same palette as feedback tool */
+:root {
+  --blue-5: #f0f6fb; --blue-10: #d9e8f6; --blue-60: #005ea2; --blue-70: #1a4480;
+  --gray-5: #f6f6f6; --gray-10: #e6e6e6; --gray-30: #adadad; --gray-60: #565c65; --gray-90: #1b1b1b;
+  --good: #2e7d32; --bad: #b71c1c;
+  --surface: #ffffff; --page: #f4f6f8; --border: #dfe1e2;
+  --font: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; font: 14px/1.45 var(--font); color: var(--gray-90); background: var(--page);
+       display: flex; flex-direction: column; }
+[hidden] { display: none !important; }
+.mut { color: var(--gray-60); }
+
+/* ── top bar ── */
+.topbar { display: flex; align-items: center; gap: 16px 24px; flex-wrap: wrap;
+          padding: 10px 20px; background: var(--blue-70); color: #fff; }
+.brand b { font-size: 17px; display: block; }
+.brand span { font-size: 12px; opacity: .8; }
+.badge { background: #ffbe2e; color: #3b2a00; font-size: 11.5px; font-weight: 700;
+         padding: 2px 8px; border-radius: 10px; }
+.badge.live { background: #2e7d32; color: #fff; }
+.tabs { margin-left: auto; display: flex; gap: 4px; }
+.tabs button { font: inherit; color: #fff; background: transparent;
+               border: 1px solid rgba(255,255,255,.35); padding: 5px 14px;
+               border-radius: 4px; cursor: pointer; }
+.tabs button[aria-selected="true"] { background: #fff; color: var(--blue-70); font-weight: 700; }
+
+/* ── layout ── */
+.tab { flex: 1; min-height: 0; padding: 14px 20px; overflow: auto; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+.card h3 { margin: 0 0 8px; font-size: 14.5px; color: var(--blue-70); }
+.row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
+
+/* ── buttons ── */
+button { font: inherit; cursor: pointer; padding: 5px 11px; border: 1px solid var(--gray-30);
+         border-radius: 4px; background: var(--surface); color: var(--gray-90); }
+button:hover { border-color: var(--blue-60); }
+button.primary { background: var(--blue-60); border-color: var(--blue-60); color: #fff; font-weight: 600; }
+button.primary:hover { background: var(--blue-70); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* ── config card ── */
+.config-grid { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,2fr); gap: 14px; }
+.kv { display: grid; grid-template-columns: 100px 1fr; gap: 2px 8px; font-size: 13px; }
+.kv span:nth-child(odd) { color: var(--gray-60); }
+select { font: inherit; padding: 4px 8px; border: 1px solid var(--gray-30); border-radius: 4px;
+         background: var(--surface); width: 100%; margin-top: 4px; }
+
+/* ── progress ── */
+.bar { height: 8px; background: var(--gray-10); border-radius: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--blue-60); transition: width .3s; }
+.stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 8px; margin-top: 8px; }
+.stat-box { background: var(--gray-5); border-radius: 6px; padding: 6px 10px; }
+.stat-box b { display: block; font-size: 20px; }
+.stat-box span { font-size: 11.5px; color: var(--gray-60); }
+
+/* ── image viewer ── */
+.viewer-wrap { background: #111; border-radius: 8px; overflow: hidden; margin-top: 10px; line-height: 0; }
+.viewer-wrap img { width: 100%; image-rendering: pixelated; display: block; }
+
+/* ── detection tab ── */
+.detect-layout { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: 14px; }
+.element-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.element-list li { display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+                   border-radius: 4px; cursor: pointer; font-size: 13px; }
+.element-list li:hover { background: var(--blue-5); }
+.element-list li.sel { background: var(--blue-10); font-weight: 600; }
+.element-list .dot { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+
+/* ── toast ── */
+.toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);
+         background: var(--gray-90); color: #fff; padding: 8px 16px; border-radius: 6px;
+         font-size: 13px; z-index: 30; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+.toast.warn { background: #8a5a00; }
