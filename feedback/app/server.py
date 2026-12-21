@@ -284,7 +284,7 @@ def _score_boxes(boxes, folder_name, element):
             "precision": precision, "recall": recall, "f1": f1}
 
 
-def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str, lessons: str = None):
+def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str, lessons: str = None, tiff_name: str = None):
     import numpy as np
     import tifffile
     from PIL import Image, ImageEnhance
@@ -377,6 +377,7 @@ def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str, less
         "folder":           folder_name,
         "element":          element,
         "image_shape":      [H, W],
+        "tiff_name":        tiff_name or element,
         "workflow":         "5-pass-bnl",
         "method":           "5-pass-bnl-memory" if lessons else "5-pass-bnl",
         "overview_prompt":  OVERVIEW_PROMPT_TMPL,
@@ -402,21 +403,22 @@ def _run_detection(tiff_path: pathlib.Path, element: str, folder_name: str, less
 
 
 def convert_tiff(query, body):
-    """POST /api/convert-tiff  body: {data: base64 TIFF, element: str, folder: str}"""
+    """POST /api/convert-tiff  body: {data: base64 TIFF, element: str, folder: str, tiff_name?: str}"""
     if not body or "data" not in body:
         return 400, {"ok": False, "error": "body must contain 'data' (base64 TIFF)"}
-    element = body.get("element", "?")
-    folder  = body.get("folder", "")
+    element   = body.get("element", "?")
+    folder    = body.get("folder", "")
+    tiff_name = body.get("tiff_name", "") or element  # e.g. 'scan_13_Al'; falls back to element
     try:
         import numpy as np
         import tifffile
         from PIL import Image
 
-        print(f"[convert] {element} — decoding TIFF…", flush=True)
+        print(f"[convert] {tiff_name} — decoding TIFF…", flush=True)
         raw = base64.b64decode(body["data"])
         arr = tifffile.imread(io.BytesIO(raw))
 
-        print(f"[convert] {element} — normalizing {arr.shape} {arr.dtype}…", flush=True)
+        print(f"[convert] {tiff_name} — normalizing {arr.shape} {arr.dtype}…", flush=True)
         arr = arr.astype(float)
         lo, hi = arr.min(), arr.max()
         if hi > lo:
@@ -425,17 +427,17 @@ def convert_tiff(query, body):
             arr = np.zeros_like(arr)
         img = Image.fromarray(arr.astype("uint8"), mode="L").convert("RGB")
 
-        # Cache for VLM runs and image toggle
+        # Cache for VLM runs and image toggle (keyed by tiff_name, not just element)
         if folder:
             from PIL import ImageEnhance
             cache_dir = CACHE / folder
             cache_dir.mkdir(parents=True, exist_ok=True)
-            (cache_dir / f"{element}.tiff").write_bytes(raw)
-            img.save(cache_dir / f"{element}.png")
+            (cache_dir / f"{tiff_name}.tiff").write_bytes(raw)
+            img.save(cache_dir / f"{tiff_name}.png")
             # VLM inspection copy: 6× scale, 5× brightness (what the VLM sees)
             vlm_img = img.resize((img.width * INSPECT_SCALE, img.height * INSPECT_SCALE), Image.NEAREST)
             vlm_img = ImageEnhance.Brightness(vlm_img).enhance(INSPECT_BRIGHTNESS)
-            vlm_img.save(cache_dir / f"{element}_vlm.png")
+            vlm_img.save(cache_dir / f"{tiff_name}_vlm.png")
 
         buf = io.BytesIO()
         img.save(buf, format="PNG")
@@ -449,16 +451,17 @@ def convert_tiff(query, body):
 
 
 def vlm_run(query, body):
-    """POST /api/vlm-run  body: {folder_name, element, use_memory?}"""
+    """POST /api/vlm-run  body: {folder_name, element, use_memory?, tiff_name?}"""
     if not body:
         return 400, {"ok": False, "error": "empty body"}
     folder     = body.get("folder_name", "")
     element    = body.get("element", "")
     use_memory = bool(body.get("use_memory", False))
+    tiff_name  = body.get("tiff_name", "") or element  # specific file stem, e.g. 'scan_13_Al'
     if not folder or not element:
         return 400, {"ok": False, "error": "folder_name and element required"}
 
-    tiff_path = CACHE / folder / f"{element}.tiff"
+    tiff_path = CACHE / folder / f"{tiff_name}.tiff"
     if not tiff_path.exists():
         return 404, {"ok": False, "error": f"Cached TIFF not found: {tiff_path.relative_to(REPO)}. Convert the TIFF first by opening the folder in the app."}
 
@@ -471,7 +474,7 @@ def vlm_run(query, body):
         lessons = re.sub(r'^<!--.*?-->\n?', '', raw, flags=re.DOTALL).strip()
 
     try:
-        run_data = _run_detection(tiff_path, element, folder, lessons=lessons)
+        run_data = _run_detection(tiff_path, element, folder, lessons=lessons, tiff_name=tiff_name)
         score = _score_boxes(run_data["boxes"], folder, element)
         return 200, {
             "ok":          True,
@@ -517,6 +520,7 @@ def _list_runs_from(dirs, folder, element):
                     "raw_count": data.get("raw_count", 0),
                     "score":     sc,
                     "file":      str(p.relative_to(VLM_RUNS / folder / element)),
+                    "tiff_name": data.get("tiff_name", ""),
                 })
             except Exception:
                 pass
@@ -548,13 +552,14 @@ def list_vlm_runs_memory(query, body):
 
 
 def get_element_image(query, body):
-    """GET /api/element-image?folder=&element=&type=original|vlm"""
-    folder  = query.get("folder", "")
-    element = query.get("element", "")
-    itype   = query.get("type", "original")
+    """GET /api/element-image?folder=&element=&type=original|vlm&tiff_name="""
+    folder    = query.get("folder", "")
+    element   = query.get("element", "")
+    itype     = query.get("type", "original")
+    tiff_name = query.get("tiff_name", "") or element
     if not folder or not element:
         return 400, {"ok": False, "error": "folder and element required"}
-    fname = f"{element}_vlm.png" if itype == "vlm" else f"{element}.png"
+    fname = f"{tiff_name}_vlm.png" if itype == "vlm" else f"{tiff_name}.png"
     path = CACHE / folder / fname
     if not path.exists():
         return 404, {"ok": False, "error": f"{fname} not in cache — open the folder first to convert the TIFF"}

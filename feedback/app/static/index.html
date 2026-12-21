@@ -126,6 +126,11 @@
       <button data-act="preview">Preview JSON</button>
       <button data-act="help" title="Keyboard shortcuts (?)">Shortcuts</button>
     </div>
+
+    <div class="card" id="filename-card" hidden style="padding:8px 12px">
+      <span class="mut" style="font-size:11px;text-transform:uppercase;letter-spacing:.04em">Current file</span>
+      <code id="current-filename" style="display:block;margin-top:3px;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">—</code>
+    </div>
   </aside>
 </main>
 
@@ -140,6 +145,10 @@
       <span>Preprocessing</span><span>6× scale · 5× brightness · NMS dedup IoU 0.5</span>
       <span>Loaded</span><span id="run-loaded-label" class="mut">— open a folder and select an element first</span>
     </div>
+    <label id="lbl-tiff-file" hidden style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:4px">
+      TIFF file
+      <select id="sel-tiff-file" style="font:inherit;padding:3px 8px;border:1px solid var(--border);border-radius:4px;background:var(--surface-0);color:var(--text-primary);min-width:200px"></select>
+    </label>
     <div class="row">
       <button class="primary" id="btn-run-vlm" data-act="run-vlm">Run VLM</button>
       <span id="run-status" class="mut"></span>

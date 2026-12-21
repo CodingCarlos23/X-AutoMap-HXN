@@ -437,13 +437,16 @@ let _vlmRunCache = [];   // last-fetched run list for the current element
 async function loadVlmRunHistory(folder, element, prefetched) {
   const res = prefetched || await api('GET', `/api/vlm-runs?folder=${encodeURIComponent(folder)}&element=${encodeURIComponent(element)}`);
   _vlmRunCache = (res.status === 200 ? res.runs : []) || [];
+  // Filter to runs for the current TIFF file; old runs (no tiff_name) show for all
+  const currentTiff = F.tiffName || element;
+  const visibleRuns = _vlmRunCache.filter(r => !r.tiff_name || r.tiff_name === currentTiff);
   const ul = $('run-history');
-  $('run-history-label').textContent = element ? `for ${element}` : '';
+  $('run-history-label').textContent = element ? `for ${F.tiffName || element}` : '';
   ul.replaceChildren();
-  if (!_vlmRunCache.length) {
-    ul.innerHTML = '<li class="mut">No runs yet for this element.</li>'; return;
+  if (!visibleRuns.length) {
+    ul.innerHTML = '<li class="mut">No runs yet for this file.</li>'; return;
   }
-  for (const run of _vlmRunCache) {
+  for (const run of visibleRuns) {
     const li = document.createElement('li');
     const ts = run.timestamp.replace('T', ' ').replace('Z', '');
     li.innerHTML = `<span class="st good">▶</span><b>${esc(ts)}</b>
@@ -525,7 +528,7 @@ const ACTIONS = {
       $('run-progress-label').textContent = `Pass ${pass}/5 running…`;
     }, 12000);
 
-    const res = await api('POST', '/api/vlm-run', { folder_name: F.folderName, element: F.element });
+    const res = await api('POST', '/api/vlm-run', { folder_name: F.folderName, element: F.element, tiff_name: F.tiffName || F.element });
     clearInterval(progInterval);
     $('run-progress-fill').style.width = '100%';
     $('run-progress-label').textContent = res.status === 200 ? 'Done.' : 'Failed.';
@@ -884,6 +887,18 @@ function bind() {
     if (ev.target === $('modal')) $('modal').hidden = true;
   });
 
+  // TIFF file dropdown — pick a specific TIFF to run/review
+  const selTiff = $('sel-tiff-file');
+  if (selTiff) selTiff.addEventListener('change', async () => {
+    const stem = selTiff.value;
+    const entry = F.allTiffs.find(t => t.stem === stem);
+    if (entry) {
+      await autoSave();
+      await loadElement(entry.element, entry);
+      $('sel-element').value = entry.element;
+    }
+  });
+
   $('comment').addEventListener('input', ev => {
     const id = S.sel; if (!id) return;
     if (byId(id)) { S.marks[id] = { ...(S.marks[id] || { verdict: '' }), comment: ev.target.value }; }
@@ -973,7 +988,12 @@ function bind() {
         sel.selectedIndex = ev.key === 'ArrowDown'
           ? (sel.selectedIndex + 1) % n
           : (sel.selectedIndex - 1 + n) % n;
-        autoSave().then(() => loadElement(sel.value));
+        autoSave().then(() => {
+          const v = sel.value;
+          const tEntry = F.allTiffs.find(t => t.stem === v);
+          if (tEntry) loadElement(tEntry.element, tEntry);
+          else loadElement(v);  // fallback for normal (no-dupe) folders where value === element
+        });
         return;
       }
     }
@@ -1002,6 +1022,9 @@ const F = {
   element: '',          // currently loaded element
   origImageUrl: null,   // cached original data URL for current element
   imageView: 'original',// 'original' | 'vlm'
+  allTiffs: [],         // [{stem, element, file}] — every TIFF found in the folder
+  tiffName: '',         // stem of the currently loaded TIFF (e.g. 'scan_13_Al')
+  tiffDupes: false,     // true when folder has multiple TIFFs for same element
 };
 
 // TIFF filename patterns: scan_0_Fe.tiff  or  Fe.tiff  or  scan_Fe.tiff etc.
@@ -1011,7 +1034,7 @@ function elementFromFilename(name) {
 }
 
 async function handleFolderPick(files) {
-  F.files = {}; F.blobs = {}; F.folderName = '';
+  F.files = {}; F.blobs = {}; F.folderName = ''; F.allTiffs = []; F.tiffName = ''; F.tiffDupes = false;
 
   // Derive folder name from first file's webkitRelativePath
   if (files[0]?.webkitRelativePath) {
@@ -1025,10 +1048,13 @@ async function handleFolderPick(files) {
     const el = elementFromFilename(name);
     if (!el) continue;
     if (!F.files[el]) F.files[el] = { tiff: null, png: null };
-    if (name.match(/\.tiff?$/i)) F.files[el].tiff = f;
-    else if (name.endsWith('_original.png')) F.files[el].png = f;  // prefer original over model_input
+    if (name.match(/\.tiff?$/i)) {
+      F.files[el].tiff = f;
+      F.allTiffs.push({ stem: name.replace(/\.tiff?$/i, ''), element: el, file: f });
+    } else if (name.endsWith('_original.png')) F.files[el].png = f;
     else if (name.endsWith('.png') && !F.files[el].png) F.files[el].png = f;
   }
+  F.allTiffs.sort((a, b) => a.stem.localeCompare(b.stem));
 
   // Parse blobs JSON if present
   if (blobsJson) {
@@ -1047,30 +1073,63 @@ async function handleFolderPick(files) {
   const elements = Object.keys(F.files).sort();
   if (!elements.length) { toast('No TIFF or PNG files found in this folder.', true); return; }
 
-  // Populate element dropdown + eval checklist
+  // Populate element dropdown — one option per TIFF, labelled "El — stem" when dupes exist
   const sel = $('sel-element');
   sel.replaceChildren();
-  for (const el of elements) sel.append(new Option(el, el));
+  const elCounts = {};
+  for (const t of F.allTiffs) elCounts[t.element] = (elCounts[t.element] || 0) + 1;
+  F.tiffDupes = Object.values(elCounts).some(n => n > 1);
+  if (F.tiffDupes) {
+    for (const t of F.allTiffs) sel.append(new Option(`${t.element} — ${t.stem}`, t.stem));
+  } else {
+    for (const el of elements) sel.append(new Option(el, el));
+  }
   $('lbl-element').hidden = false;
   populateEvalElements();
   refreshCmpElements();  // reset compare tab element list when folder changes
+  populateTiffDropdown();
 
   $('data-badge').textContent = F.folderName || 'folder';
   $('data-badge').title = `${elements.length} elements · ${blobsJson ? 'boxes loaded' : 'no detection JSON'}`;
   $('data-badge').className = 'badge live';
 
-  await loadElement(elements[0]);  // history loaded inside loadElement
+  // Load first TIFF explicitly so tiffName is set
+  const firstTiff = F.allTiffs[0];
+  if (firstTiff) await loadElement(firstTiff.element, firstTiff);
+  else await loadElement(elements[0]);
 }
 
-async function loadElement(el) {
-  if (!el || !F.files[el]) return;
+function populateTiffDropdown() {
+  const sel = $('sel-tiff-file');
+  const lbl = $('lbl-tiff-file');
+  if (!sel) return;
+  sel.replaceChildren();
+  for (const t of F.allTiffs) sel.append(new Option(t.stem + '.tiff', t.stem));
+  if (lbl) lbl.hidden = !F.allTiffs.length;
+  if (F.tiffName) sel.value = F.tiffName;
+}
+
+function updateFilenameDisplay() {
+  const fn = $('current-filename');
+  const card = $('filename-card');
+  if (fn) fn.textContent = F.tiffName ? F.tiffName + '.tiff' : (F.element || '—');
+  if (card) card.hidden = !F.element;
+}
+
+async function loadElement(el, tiffEntry) {
+  if (!el) return;
+  if (!tiffEntry && !F.files[el]) return;
   F.element = el;
-  $('sel-element').value = el;
+  F.tiffName = tiffEntry ? tiffEntry.stem : (F.allTiffs.find(t => t.element === el)?.stem || el);
+  // Sync element dropdown — value is stem in dupe-mode folders, else element name
+  const selEl = $('sel-element');
+  if (selEl) selEl.value = F.tiffDupes ? F.tiffName : el;
+  if ($('sel-tiff-file') && F.tiffName) $('sel-tiff-file').value = F.tiffName;
 
   const badge = $('data-badge');
-  badge.textContent = `${F.folderName} / ${el}`;
+  badge.textContent = `${F.folderName} / ${F.tiffName || el}`;
 
-  const entry = F.files[el];
+  const entry = tiffEntry ? { tiff: tiffEntry.file, png: null } : F.files[el];
   let imageDataUrl = null;
 
   // Prefer existing PNG; fall back to TIFF→server conversion
@@ -1079,10 +1138,10 @@ async function loadElement(el) {
   } else if (entry.tiff) {
     badge.textContent = 'converting…';
     const tiffB64 = await readFileAsBase64(entry.tiff);
-    const res = await api('POST', '/api/convert-tiff', { data: tiffB64, element: el, folder: F.folderName });
+    const res = await api('POST', '/api/convert-tiff', { data: tiffB64, element: el, folder: F.folderName, tiff_name: F.tiffName || el });
     if (res.status !== 200) { toast(res.error || 'TIFF conversion failed', true); badge.textContent = 'error'; return; }
     imageDataUrl = res.image;
-    badge.textContent = `${F.folderName} / ${el}`;  // reset immediately after conversion
+    badge.textContent = `${F.folderName} / ${F.tiffName || el}`;
   }
 
   if (!imageDataUrl) { toast(`No image file found for ${el}`, true); return; }
@@ -1106,9 +1165,10 @@ async function loadElement(el) {
   S.sel = null; S.nextMiss = 1; S.nextGood = 1; S.nextBad = 1;
   S.vlmRun = null;
   S.elementsOn = new Set([el]);
-  // Update Run tab labels
-  if ($('run-loaded-label')) $('run-loaded-label').textContent = `${F.folderName} / ${el}`;
-  if ($('run-history-label')) $('run-history-label').textContent = `for ${el}`;
+  // Update Run tab labels and Review filename display
+  if ($('run-loaded-label')) $('run-loaded-label').textContent = `${F.folderName} / ${F.tiffName || el}`;
+  if ($('run-history-label')) $('run-history-label').textContent = `for ${F.tiffName || el}`;
+  updateFilenameDisplay();
 
   $('composite').onload = () => {
     S.data.shape = [$('composite').naturalHeight, $('composite').naturalWidth];
@@ -1119,17 +1179,22 @@ async function loadElement(el) {
   // Try to load existing annotations for this element
   const saved = await api('GET', `/api/annotations?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}`);
   if (saved.status === 200 && saved.found) {
-    const toRect = m => m.x1 !== undefined ? m : { ...m, ...m.box };
-    S.missed = (saved.missed || []).map(toRect);
-    S.goodCircles = (saved.good_circles || []).map(toRect);
-    S.badCircles = (saved.bad_circles || []).map(toRect);
-    S.nextMiss = S.missed.length + 1;
-    S.nextGood = S.goodCircles.length + 1;
-    S.nextBad = S.badCircles.length + 1;
-    for (const item of (saved.items || [])) S.marks[item.box_id] = { verdict: item.verdict, reasons: item.reasons || [], comment: item.comment || '' };
-    S.annotationRunTs = saved.score?.vlm_run || null;
-    const total = S.missed.length + S.goodCircles.length + S.badCircles.length;
-    toast(`Loaded ${total} saved circle(s) for ${el}.`);
+    // Skip if annotation belongs to a different TIFF file (old annotations with no tiff_name restore for all)
+    const savedTiff = saved.tiff_name || '';
+    const currentTiff = F.tiffName || el;
+    if (!savedTiff || savedTiff === currentTiff) {
+      const toRect = m => m.x1 !== undefined ? m : { ...m, ...m.box };
+      S.missed = (saved.missed || []).map(toRect);
+      S.goodCircles = (saved.good_circles || []).map(toRect);
+      S.badCircles = (saved.bad_circles || []).map(toRect);
+      S.nextMiss = S.missed.length + 1;
+      S.nextGood = S.goodCircles.length + 1;
+      S.nextBad = S.badCircles.length + 1;
+      for (const item of (saved.items || [])) S.marks[item.box_id] = { verdict: item.verdict, reasons: item.reasons || [], comment: item.comment || '' };
+      S.annotationRunTs = saved.score?.vlm_run || null;
+      const total = S.missed.length + S.goodCircles.length + S.badCircles.length;
+      if (total) toast(`Loaded ${total} saved circle(s) for ${currentTiff}.`);
+    }
   }
 
   try { updateAnnotationStatus(); } catch(e) { toast(`updateAnnotationStatus error: ${e.message}`, true); }
@@ -1144,9 +1209,13 @@ async function loadElement(el) {
     if (F.element !== _el || F.folderName !== _folder) return;
     loadVlmRunHistory(_folder, _el, hist);
     if (hist.status === 200 && hist.runs?.length > 0) {
-      const run = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(_folder)}&element=${encodeURIComponent(_el)}&file=${encodeURIComponent(hist.runs[0].file)}`);
-      if (F.element !== _el || F.folderName !== _folder) return;
-      if (run.status === 200) { loadVlmResult(run); await restoreAnnotationForRun(run.timestamp); }
+      const currentTiff = F.tiffName || _el;
+      const matchingRun = hist.runs.find(r => !r.tiff_name || r.tiff_name === currentTiff);
+      if (matchingRun) {
+        const run = await api('GET', `/api/vlm-run-load?folder=${encodeURIComponent(_folder)}&element=${encodeURIComponent(_el)}&file=${encodeURIComponent(matchingRun.file)}`);
+        if (F.element !== _el || F.folderName !== _folder) return;
+        if (run.status === 200) { loadVlmResult(run); await restoreAnnotationForRun(run.timestamp); }
+      }
     }
   } catch(e) { toast(`VLM history error: ${e.message}`, true); }
 }
@@ -1155,7 +1224,8 @@ async function switchImageView(view) {
   if (!F.folderName || !F.element) { toast('Open a folder and select an element first.', true); return; }
   if (view === F.imageView) return;
   if (view === 'vlm') {
-    const res = await api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}&type=vlm`);
+    const tn = F.tiffName || F.element;
+    const res = await api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(F.element)}&type=vlm&tiff_name=${encodeURIComponent(tn)}`);
     if (res.status !== 200) {
       toast('VLM input image not in cache — re-open the folder to regenerate it.', true);
       return;
@@ -1182,6 +1252,7 @@ function updateAnnotationStatus() {
   if (ee) ee.textContent = F.element || '—';
   const totalC = S.goodCircles.length + S.badCircles.length + S.missed.length;
   if (ce) ce.textContent = totalC ? `${totalC} (${S.goodCircles.length}✓ ${S.badCircles.length}✗ ${S.missed.length}◯)` : '0';
+  updateFilenameDisplay();
 }
 
 /* ── file reading helpers ── */
@@ -1210,6 +1281,7 @@ function annotationJSON() {
   return {
     folder_name: F.folderName,
     element: F.element,
+    tiff_name: F.tiffName || F.element,
     sample: S.data?.sample || '',
     method: S.data?.method || 'manual',
     model: S.data?.model || 'human',
