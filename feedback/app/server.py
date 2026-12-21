@@ -1023,6 +1023,26 @@ Rules must be specific and grounded in the data above. Each rule = one sentence.
     }
 
 
+def memory_delete(query, body):
+    """POST /api/memory/delete — wipe lessons.md, all lesson versions, and feedback_log.jsonl."""
+    import shutil
+    deleted = []
+    lessons_path = MEMORY / "lessons.md"
+    if lessons_path.exists():
+        lessons_path.unlink()
+        deleted.append("lessons.md")
+    versions_dir = MEMORY / "versions"
+    if versions_dir.exists():
+        shutil.rmtree(versions_dir)
+        deleted.append("versions/")
+    log_path = MEMORY / "feedback_log.jsonl"
+    if log_path.exists():
+        log_path.unlink()
+        deleted.append("feedback_log.jsonl")
+    print(f"[memory] deleted: {', '.join(deleted) or 'nothing to delete'}", flush=True)
+    return 200, {"ok": True, "deleted": deleted}
+
+
 def evaluate(query, body):
     return todo("score runs against annotations")
 
@@ -1041,12 +1061,14 @@ def _run_summary(p, folder, element):
 
 
 def get_compare(query, body):
-    """GET /api/compare?folder=&element=
+    """GET /api/compare?folder=&element=&tiff_name=
     Baseline: the run the user reviewed (from annotation score.vlm_run), or latest baseline.
     Memory:   latest run from memory/ subfolder.
+    Both filtered to the specific tiff_name when provided.
     """
-    folder  = query.get("folder", "")
-    element = query.get("element", "")
+    folder    = query.get("folder", "")
+    element   = query.get("element", "")
+    tiff_name = query.get("tiff_name", "") or element
     if not folder or not element:
         return 400, {"ok": False, "error": "folder and element required"}
 
@@ -1054,9 +1076,15 @@ def get_compare(query, body):
 
     baseline_ts = query.get("baseline_ts", "")
 
+    def _matches_tiff(p):
+        try:
+            d = json.loads(p.read_text())
+            return d.get("tiff_name", element) == tiff_name
+        except Exception:
+            return False
+
     # ── Baseline: locked to the annotated run ──────────────────────────────────
     baseline = None
-    # Try per-run annotation file first, then legacy {element}.json
     ann_candidates = []
     if baseline_ts:
         ann_candidates.append(ANNOTATIONS / folder / _ann_filename(element, baseline_ts))
@@ -1070,7 +1098,8 @@ def get_compare(query, body):
             if ts:
                 for sub in ("baseline", ""):
                     search = base / sub if sub else base
-                    matches = list(search.glob(f"{ts}*.json")) if search.exists() else []
+                    matches = [p for p in (search.glob(f"{ts}*.json") if search.exists() else [])
+                               if _matches_tiff(p)]
                     if matches:
                         baseline = _run_summary(matches[0], folder, element)
                         break
@@ -1078,7 +1107,7 @@ def get_compare(query, body):
             pass
         if baseline:
             break
-    # fall back to latest baseline run
+    # fall back to latest baseline run matching tiff_name
     if not baseline:
         for sub in ("baseline", ""):
             search = base / sub if sub else base
@@ -1086,20 +1115,21 @@ def get_compare(query, body):
                 for p in sorted(search.glob("*.json"), reverse=True):
                     try:
                         d = json.loads(p.read_text())
-                        if "memory" not in d.get("method", ""):
+                        if "memory" not in d.get("method", "") and _matches_tiff(p):
                             baseline = _run_summary(p, folder, element); break
                     except Exception:
                         pass
             if baseline:
                 break
 
-    # ── Memory: latest from memory/ subfolder ──────────────────────────────────
+    # ── Memory: latest from memory/ subfolder matching tiff_name ──────────────
     memory = None
     mem_dir = base / "memory"
     if mem_dir.exists():
         for p in sorted(mem_dir.glob("*.json"), reverse=True):
             try:
-                memory = _run_summary(p, folder, element); break
+                if _matches_tiff(p):
+                    memory = _run_summary(p, folder, element); break
             except Exception:
                 pass
 
@@ -1146,18 +1176,19 @@ def opencv_config_reset(query, body):
 
 
 def opencv_detect(query, body):
-    """GET /api/opencv-detect?folder=&element=&force=0
+    """GET /api/opencv-detect?folder=&element=&tiff_name=&force=0
     Runs contour detection on the cached VLM input PNG.
     Returns boxes in normalized 0-1 coords (same as VLM runs).
-    Caches result to cache/{folder}/{element}_opencv.json.
+    Caches result to cache/{folder}/{tiff_name}_opencv.json.
     """
-    folder  = query.get("folder", "")
-    element = query.get("element", "")
-    force   = query.get("force", "0") == "1"
+    folder    = query.get("folder", "")
+    element   = query.get("element", "")
+    tiff_name = query.get("tiff_name", "") or element
+    force     = query.get("force", "0") == "1"
     if not folder or not element:
         return 400, {"ok": False, "error": "folder and element required"}
 
-    cache_file = CACHE / folder / f"{element}_opencv.json"
+    cache_file = CACHE / folder / f"{tiff_name}_opencv.json"
     if cache_file.exists() and not force:
         try:
             d = json.loads(cache_file.read_text())
@@ -1166,10 +1197,10 @@ def opencv_detect(query, body):
         except Exception:
             pass
 
-    vlm_png = CACHE / folder / f"{element}_vlm.png"
+    vlm_png = CACHE / folder / f"{tiff_name}_vlm.png"
     if not vlm_png.exists():
         return 404, {"ok": False, "error": "VLM input image not cached — open folder and load element first."}
-    native_png = CACHE / folder / f"{element}.png"
+    native_png = CACHE / folder / f"{tiff_name}.png"
     if not native_png.exists():
         return 404, {"ok": False, "error": "Native PNG not cached."}
 
@@ -1224,14 +1255,14 @@ def opencv_detect(query, body):
             })
 
         result = {
-            "folder": folder, "element": element,
+            "folder": folder, "element": element, "tiff_name": tiff_name,
             "image_shape": [H_native, W_native],
             "vlm_image_shape": [H_vlm, W_vlm],
             "config": cfg, "boxes": boxes,
             "timestamp": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
         }
         cache_file.write_text(json.dumps(result, indent=2))
-        print(f"[opencv] {element}: {len(boxes)} boxes", flush=True)
+        print(f"[opencv] {tiff_name}: {len(boxes)} boxes", flush=True)
         return 200, {"ok": True, "boxes": boxes, "cached": False,
                      "config": cfg, "count": len(boxes)}
 
@@ -1242,18 +1273,19 @@ def opencv_detect(query, body):
 
 
 def opencv_detect_dilated(query, body):
-    """GET /api/opencv-detect-dilated?folder=&element=&force=0
+    """GET /api/opencv-detect-dilated?folder=&element=&tiff_name=&force=0
     Runs normalize + morphological dilation + contour detection on the native TIFF,
     matching the main AutoMap GUI pipeline exactly.
-    Caches to cache/{folder}/{element}_opencv_dilated.json.
+    Caches to cache/{folder}/{tiff_name}_opencv_dilated.json.
     """
-    folder  = query.get("folder", "")
-    element = query.get("element", "")
-    force   = query.get("force", "0") == "1"
+    folder    = query.get("folder", "")
+    element   = query.get("element", "")
+    tiff_name = query.get("tiff_name", "") or element
+    force     = query.get("force", "0") == "1"
     if not folder or not element:
         return 400, {"ok": False, "error": "folder and element required"}
 
-    cache_file = CACHE / folder / f"{element}_opencv_dilated.json"
+    cache_file = CACHE / folder / f"{tiff_name}_opencv_dilated.json"
     if cache_file.exists() and not force:
         try:
             d = json.loads(cache_file.read_text())
@@ -1262,7 +1294,7 @@ def opencv_detect_dilated(query, body):
         except Exception:
             pass
 
-    tiff_path = CACHE / folder / f"{element}.tiff"
+    tiff_path = CACHE / folder / f"{tiff_name}.tiff"
     if not tiff_path.exists():
         return 404, {"ok": False, "error": "Native TIFF not cached — open folder and load element first."}
 
@@ -1315,12 +1347,12 @@ def opencv_detect_dilated(query, body):
             "dilated_min_area_px": min_area, "dilated_max_area_px": max_area,
         }
         result = {
-            "folder": folder, "element": element,
+            "folder": folder, "element": element, "tiff_name": tiff_name,
             "image_shape": [H, W], "config": used_cfg, "boxes": boxes,
             "timestamp": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
         }
         cache_file.write_text(json.dumps(result, indent=2))
-        print(f"[opencv-dilated] {element}: {len(boxes)} boxes", flush=True)
+        print(f"[opencv-dilated] {tiff_name}: {len(boxes)} boxes", flush=True)
         return 200, {"ok": True, "boxes": boxes, "cached": False,
                      "config": used_cfg, "count": len(boxes)}
 
@@ -1331,30 +1363,54 @@ def opencv_detect_dilated(query, body):
 
 
 def compare_elements(query, body):
-    """GET /api/compare-elements?folder= — list elements that have VLM runs in this folder."""
+    """GET /api/compare-elements?folder= — list per-tiff entries that have VLM runs or cache."""
     folder = query.get("folder", "")
     if not folder:
         return 400, {"ok": False, "error": "folder required"}
     base = VLM_RUNS / folder
-    if not base.exists():
-        return 200, {"ok": True, "elements": []}
-    elements = sorted(p.name for p in base.iterdir() if p.is_dir())
-    # For each, also report whether opencv cache exists
+    # Gather per-tiff entries from run files
+    entries = {}  # (element, tiff_name) -> entry dict
+    if base.exists():
+        for el_dir in sorted(base.iterdir()):
+            if not el_dir.is_dir():
+                continue
+            el = el_dir.name
+            for subdir in ("baseline", "memory"):
+                subpath = el_dir / subdir
+                if not subpath.exists():
+                    continue
+                for jf in sorted(subpath.glob("*.json"), reverse=True):
+                    try:
+                        d = json.loads(jf.read_text())
+                        tn = d.get("tiff_name", el)
+                        key = (el, tn)
+                        if key not in entries:
+                            entries[key] = {"element": el, "tiff_name": tn,
+                                            "has_baseline": False, "has_memory": False}
+                        entries[key]["has_" + subdir] = True
+                    except Exception:
+                        pass
+    # Also surface TIFFs that are only in cache (converted but not yet run)
+    cache_dir = CACHE / folder
+    if cache_dir.exists():
+        import re as _re
+        for f in cache_dir.iterdir():
+            if f.suffix != ".tiff":
+                continue
+            tn = f.stem
+            m = _re.search(r"[_-]([A-Z][a-z]?)$", tn)
+            el = m.group(1) if m else tn
+            key = (el, tn)
+            if key not in entries:
+                entries[key] = {"element": el, "tiff_name": tn,
+                                "has_baseline": False, "has_memory": False}
     result = []
-    for el in elements:
-        has_baseline = any((base / el / "baseline").glob("*.json")) if (base / el / "baseline").exists() else False
-        has_memory   = any((base / el / "memory").glob("*.json"))   if (base / el / "memory").exists()   else False
-        has_opencv        = (CACHE / folder / f"{el}_opencv.json").exists()
-        has_opencv_dilated = (CACHE / folder / f"{el}_opencv_dilated.json").exists()
-        has_cache         = (CACHE / folder / f"{el}_vlm.png").exists()
-        result.append({
-            "element":           el,
-            "has_baseline":      has_baseline,
-            "has_memory":        has_memory,
-            "has_opencv":        has_opencv,
-            "has_opencv_dilated": has_opencv_dilated,
-            "has_cache":         has_cache,
-        })
+    for (el, tn), entry in sorted(entries.items()):
+        entry["has_opencv"]          = (CACHE / folder / f"{tn}_opencv.json").exists()
+        entry["has_opencv_dilated"]  = (CACHE / folder / f"{tn}_opencv_dilated.json").exists()
+        entry["has_cache"]           = (CACHE / folder / f"{tn}_vlm.png").exists()
+        result.append(entry)
+    return 200, {"ok": True, "elements": result}
     return 200, {"ok": True, "elements": result}
 
 
@@ -1619,6 +1675,7 @@ ROUTES = {
     ("GET",  "/api/lessons"):            get_lessons,
     ("GET",  "/api/compare"):            get_compare,
     ("POST", "/api/lessons/refinement"): refine_prompt,
+    ("POST", "/api/memory/delete"):      memory_delete,
     ("POST", "/api/evaluate"):           evaluate,
     # Compare tab
     ("GET",  "/api/opencv-config"):       opencv_config,

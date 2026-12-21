@@ -512,6 +512,16 @@ const ACTIONS = {
     report(res, 'Reloaded.');
     applyLessons(res);
   },
+  'memory-delete': async () => {
+    if (!confirm('Delete all memory?\n\nThis removes lessons.md, all lesson versions, and the feedback log. This cannot be undone.')) return;
+    const res = await api('POST', '/api/memory/delete', {});
+    if (res.status === 200) {
+      toast('Memory cleared.');
+      applyLessons({ status: 200, found: false, content: null, versions: [], log_items: 0, log_sessions: 0 });
+    } else {
+      toast(res.error || 'Delete failed', true);
+    }
+  },
   evaluate: async () => report(await api('POST', '/api/evaluate', {}), 'Scored.'),
   'run-vlm': async () => {
     if (!F.folderName || !F.element) { toast('Open a folder and select an element first.', true); return; }
@@ -868,7 +878,7 @@ function bind() {
       if (t.dataset.tab === 'compare') initCompareTab().then(() => {
         for (const elInfo of _cmpElements) {
           if (elInfo.has_baseline || elInfo.has_memory || elInfo.has_opencv)
-            loadCmpPanels(elInfo.element);
+            loadCmpPanels(elInfo.element, elInfo.tiff_name || elInfo.element);
         }
       });
       if (t.dataset.tab === 'memory') {
@@ -1331,34 +1341,39 @@ function loadSessionFromJSON(data) {
 /* ───────────────────────── evaluate tab ───────────────────────── */
 function populateEvalElements() {
   const container = $('eval-element-list'); if (!container) return;
-  const elements = Object.keys(F.files).sort();
-  if (!elements.length) { container.innerHTML = '<span class="mut">Open a folder first.</span>'; return; }
+  if (!F.allTiffs.length) { container.innerHTML = '<span class="mut">Open a folder first.</span>'; return; }
   container.className = 'eval-checklist';
   container.replaceChildren();
-  for (const el of elements) {
+  for (const t of F.allTiffs) {
     const label = document.createElement('label');
-    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = el; cb.checked = true; cb.className = 'eval-checkbox';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.value = t.stem; cb.dataset.element = t.element;
+    cb.checked = true; cb.className = 'eval-checkbox';
     const dot = document.createElement('i');
-    dot.style.cssText = `width:9px;height:9px;border-radius:2px;display:inline-block;background:${ELEMENT_COLORS[el] || '#999'}`;
-    label.append(cb, dot, document.createTextNode(' ' + el));
+    dot.style.cssText = `width:9px;height:9px;border-radius:2px;display:inline-block;background:${ELEMENT_COLORS[t.element] || '#999'}`;
+    const displayName = F.tiffDupes ? `${t.element} — ${t.stem}` : t.element;
+    label.append(cb, dot, document.createTextNode(' ' + displayName));
     container.append(label);
   }
 }
 
 function getSelectedEvalElements() {
-  return [...document.querySelectorAll('.eval-checkbox:checked')].map(cb => cb.value);
+  return [...document.querySelectorAll('.eval-checkbox:checked')].map(cb => ({
+    stem: cb.value, element: cb.dataset.element || cb.value,
+  }));
 }
 
-function ensureEvalRow(el) {
+function ensureEvalRow(stem, el) {
   const results = $('eval-results'); if (!results) return;
-  if ($(`eval-row-${el}`)) return;
-  const row = document.createElement('div'); row.id = `eval-row-${el}`; row.className = 'eval-row';
+  if ($(`eval-row-${stem}`)) return;
+  const row = document.createElement('div'); row.id = `eval-row-${stem}`; row.className = 'eval-row';
   const color = ELEMENT_COLORS[el] || '#999';
-  row.innerHTML = `<div class="eval-row-header"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${color};margin-right:6px"></i><b>${esc(el)}</b></div>`;
+  const label = F.tiffDupes ? `${el} — ${stem}` : el;
+  row.innerHTML = `<div class="eval-row-header"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:${color};margin-right:6px"></i><b>${esc(label)}</b></div>`;
   const grid = document.createElement('div'); grid.className = 'eval-panels-grid';
   ['baseline','memory'].forEach(type => {
     const p = document.createElement('div');
-    p.id = `eval-${el}-${type}`; p.className = 'cmp-panel';
+    p.id = `eval-${stem}-${type}`; p.className = 'cmp-panel';
     p.innerHTML = `<div class="cmp-title" style="margin:0 0 6px">${type === 'memory' ? 'With memory' : 'Baseline'}</div>`
       + `<div class="cmp-empty mut">— loading…</div><div class="cmp-bars" hidden></div>`;
     grid.append(p);
@@ -1366,12 +1381,12 @@ function ensureEvalRow(el) {
   row.append(grid); results.append(row);
 }
 
-async function fillEvalPanel(panelId, el, res) {
+async function fillEvalPanel(panelId, stem, el, res) {
   const emptyEl = $(panelId)?.querySelector('.cmp-empty');
   if (emptyEl) emptyEl.hidden = true;  // always clear placeholder
   if (res.score) fillCmpPanel(panelId, { ...res.score, boxes: (res.boxes || []).length });
   else { const p = $(panelId); if (p) { const b = p.querySelector('.cmp-bars'); if (b) b.hidden = false; p.querySelector('.cmp-empty').textContent = `${(res.boxes||[]).length} boxes — no annotations`; p.querySelector('.cmp-empty').hidden = false; } }
-  const imgRes = await api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=original`);
+  const imgRes = await api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=original&tiff_name=${encodeURIComponent(stem)}`);
   const panel = $(panelId); if (!panel) return;
   let viewer = panel.querySelector('.cmp-viewer');
   if (!viewer) {
@@ -1406,32 +1421,32 @@ async function loadEvaluatePrevious() {
 
   let done = 0;
   try {
-    for (const el of selected) {
-      $('eval-progress-label').textContent = `${el} — finding runs…`;
-      $('eval-status').textContent = `${el}`;
+    for (const {stem, element: el} of selected) {
+      $('eval-progress-label').textContent = `${stem} — finding runs…`;
+      $('eval-status').textContent = `${stem}`;
 
       const cmp = await api('GET',
-        `/api/compare?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}`);
+        `/api/compare?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&tiff_name=${encodeURIComponent(stem)}`);
       if (cmp.status !== 200) continue;
 
-      ensureEvalRow(el);
+      ensureEvalRow(stem, el);
 
       if (cmp.baseline?.file) {
         const r = await api('GET',
           `/api/vlm-run-load?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&file=${encodeURIComponent(cmp.baseline.file)}`);
-        if (r.status === 200) await fillEvalPanel(`eval-${el}-baseline`, el, r);
-        else { const p = $(`eval-${el}-baseline`); if (p) p.querySelector('.cmp-empty').textContent = 'No baseline run found'; }
-      } else { const p = $(`eval-${el}-baseline`); if (p) p.querySelector('.cmp-empty').textContent = 'No baseline run found'; }
+        if (r.status === 200) await fillEvalPanel(`eval-${stem}-baseline`, stem, el, r);
+        else { const p = $(`eval-${stem}-baseline`); if (p) p.querySelector('.cmp-empty').textContent = 'No baseline run found'; }
+      } else { const p = $(`eval-${stem}-baseline`); if (p) p.querySelector('.cmp-empty').textContent = 'No baseline run found'; }
 
       if (cmp.memory?.file) {
         const r = await api('GET',
           `/api/vlm-run-load?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&file=${encodeURIComponent(cmp.memory.file)}`);
-        if (r.status === 200) await fillEvalPanel(`eval-${el}-memory`, el, r);
-        else { const p = $(`eval-${el}-memory`); if (p) p.querySelector('.cmp-empty').textContent = 'No memory run found'; }
-      } else { const p = $(`eval-${el}-memory`); if (p) p.querySelector('.cmp-empty').textContent = 'No memory run found'; }
+        if (r.status === 200) await fillEvalPanel(`eval-${stem}-memory`, stem, el, r);
+        else { const p = $(`eval-${stem}-memory`); if (p) p.querySelector('.cmp-empty').textContent = 'No memory run found'; }
+      } else { const p = $(`eval-${stem}-memory`); if (p) p.querySelector('.cmp-empty').textContent = 'No memory run found'; }
 
       // Highlight better F1
-      const bp = $(`eval-${el}-baseline`), mp = $(`eval-${el}-memory`);
+      const bp = $(`eval-${stem}-baseline`), mp = $(`eval-${stem}-memory`);
       if (bp && mp) {
         const bf1 = parseFloat(bp.dataset.f1), mf1 = parseFloat(mp.dataset.f1);
         bp.classList.remove('better','worse'); mp.classList.remove('better','worse');
@@ -1472,33 +1487,33 @@ async function runEvaluate() {
     $('eval-status').textContent = `${done}/${total} passes`;
   };
 
-  try { for (const el of selected) {
+  try { for (const {stem, element: el} of selected) {
     // Ensure TIFF is in server cache
-    const entry = F.files[el];
-    if (entry?.tiff) {
-      $('eval-progress-label').textContent = `${el} — converting TIFF…`;
-      const b64 = await readFileAsBase64(entry.tiff);
-      await api('POST', '/api/convert-tiff', { data: b64, element: el, folder: F.folderName });
+    const tiffEntry = F.allTiffs.find(t => t.stem === stem);
+    if (tiffEntry?.file) {
+      $('eval-progress-label').textContent = `${stem} — converting TIFF…`;
+      const b64 = await readFileAsBase64(tiffEntry.file);
+      await api('POST', '/api/convert-tiff', { data: b64, element: el, folder: F.folderName, tiff_name: stem });
     }
 
-    ensureEvalRow(el);
+    ensureEvalRow(stem, el);
 
     // Baseline
-    $('eval-progress-label').textContent = `${el} — baseline (5 passes)…`;
-    const baseRes = await api('POST', '/api/vlm-run', { folder_name: F.folderName, element: el, use_memory: false });
-    if (baseRes.status === 200) { await fillEvalPanel(`eval-${el}-baseline`, el, baseRes); }
-    else { const p = $(`eval-${el}-baseline`); if (p) p.querySelector('.cmp-empty').textContent = baseRes.error || 'Failed'; }
-    prog(`${el} baseline — ${(baseRes.boxes||[]).length} boxes`);
+    $('eval-progress-label').textContent = `${stem} — baseline (5 passes)…`;
+    const baseRes = await api('POST', '/api/vlm-run', { folder_name: F.folderName, element: el, use_memory: false, tiff_name: stem });
+    if (baseRes.status === 200) { await fillEvalPanel(`eval-${stem}-baseline`, stem, el, baseRes); }
+    else { const p = $(`eval-${stem}-baseline`); if (p) p.querySelector('.cmp-empty').textContent = baseRes.error || 'Failed'; }
+    prog(`${stem} baseline — ${(baseRes.boxes||[]).length} boxes`);
 
     // Memory
-    $('eval-progress-label').textContent = `${el} — with memory (5 passes)…`;
-    const memRes = await api('POST', '/api/vlm-run', { folder_name: F.folderName, element: el, use_memory: true });
-    if (memRes.status === 200) { await fillEvalPanel(`eval-${el}-memory`, el, memRes); }
-    else { const p = $(`eval-${el}-memory`); if (p) p.querySelector('.cmp-empty').textContent = memRes.error || 'Failed'; }
-    prog(`${el} memory — ${(memRes.boxes||[]).length} boxes`);
+    $('eval-progress-label').textContent = `${stem} — with memory (5 passes)…`;
+    const memRes = await api('POST', '/api/vlm-run', { folder_name: F.folderName, element: el, use_memory: true, tiff_name: stem });
+    if (memRes.status === 200) { await fillEvalPanel(`eval-${stem}-memory`, stem, el, memRes); }
+    else { const p = $(`eval-${stem}-memory`); if (p) p.querySelector('.cmp-empty').textContent = memRes.error || 'Failed'; }
+    prog(`${stem} memory — ${(memRes.boxes||[]).length} boxes`);
 
     // Highlight better F1
-    const bp = $(`eval-${el}-baseline`), mp = $(`eval-${el}-memory`);
+    const bp = $(`eval-${stem}-baseline`), mp = $(`eval-${stem}-memory`);
     if (bp && mp) {
       const bf1 = parseFloat(bp.dataset.f1), mf1 = parseFloat(mp.dataset.f1);
       bp.classList.remove('better','worse'); mp.classList.remove('better','worse');
@@ -1648,22 +1663,24 @@ async function refreshCmpElements() {
 
 function buildCmpElementCard(elInfo) {
   const el = elInfo.element;
+  const tn = elInfo.tiff_name || el;
   const color = ELEMENT_COLORS[el] || '#888';
+  const label = F.tiffDupes ? `${el} — ${tn}` : el;
 
   const card = document.createElement('section');
   card.className = 'card';
-  card.id = `cmp-el-${el}`;
+  card.id = `cmp-el-${tn}`;
   card.innerHTML = `
 <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
   <i style="display:inline-block;width:11px;height:11px;border-radius:50%;background:${color}"></i>
-  <h3 style="margin:0">${esc(el)}</h3>
+  <h3 style="margin:0">${esc(label)}</h3>
   <span class="cmp-ocv-status mut" style="margin-left:auto;font-size:12px"></span>
 </div>
 <div class="cmp-col-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px">
-  ${cmpPanel('OpenCV Default',    el, 'opencv',        elInfo.has_opencv)}
-  ${cmpPanel('OpenCV + Dilation', el, 'opencv_dilated', elInfo.has_opencv_dilated)}
-  ${cmpPanel('VLM Baseline',      el, 'baseline',      elInfo.has_baseline)}
-  ${cmpPanel('VLM + Memory',      el, 'memory',        elInfo.has_memory)}
+  ${cmpPanel('OpenCV Default',    tn, 'opencv',         elInfo.has_opencv)}
+  ${cmpPanel('OpenCV + Dilation', tn, 'opencv_dilated', elInfo.has_opencv_dilated)}
+  ${cmpPanel('VLM Baseline',      tn, 'baseline',       elInfo.has_baseline)}
+  ${cmpPanel('VLM + Memory',      tn, 'memory',         elInfo.has_memory)}
 </div>`;
 
   return card;
@@ -1688,26 +1705,26 @@ function cmpPanel(title, el, type, hasData) {
 </div>`;
 }
 
-// Load all panel images for an element
-async function loadCmpPanels(el, forceOpencv = false) {
-  // Load VLM image (for opencv-default, baseline, memory) and native image (for dilated) in parallel
+// Load all panel images for an element/tiff combo
+async function loadCmpPanels(el, tn = el, forceOpencv = false) {
+  const tnParam = `&tiff_name=${encodeURIComponent(tn)}`;
   const [imgVlmRes, imgNativeRes, ocvRes, ocvdRes] = await Promise.all([
-    api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=vlm`),
-    api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=original`),
-    api('GET', `/api/opencv-detect?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}${forceOpencv ? '&force=1' : ''}`),
-    api('GET', `/api/opencv-detect-dilated?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}${forceOpencv ? '&force=1' : '&force=1'}`),
+    api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=vlm${tnParam}`),
+    api('GET', `/api/element-image?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}&type=original${tnParam}`),
+    api('GET', `/api/opencv-detect?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}${tnParam}${forceOpencv ? '&force=1' : ''}`),
+    api('GET', `/api/opencv-detect-dilated?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}${tnParam}${forceOpencv ? '&force=1' : '&force=1'}`),
   ]);
-  const imgSrc   = imgVlmRes.status    === 200 ? imgVlmRes.image    : null;
+  const imgSrc    = imgVlmRes.status    === 200 ? imgVlmRes.image    : null;
   const imgNative = imgNativeRes.status === 200 ? imgNativeRes.image : imgSrc;
-  const ocvBoxes  = (ocvRes.status  === 200) ? ocvRes.boxes  : [];
-  const ocvdBoxes = (ocvdRes.status === 200) ? ocvdRes.boxes : [];
+  const ocvBoxes  = ocvRes.status  === 200 ? ocvRes.boxes  : [];
+  const ocvdBoxes = ocvdRes.status === 200 ? ocvdRes.boxes : [];
 
-  // Load baseline + memory run summaries
+  // Load baseline + memory runs filtered by tiff_name
   const baseRes = await api('GET', `/api/vlm-runs?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}`);
   const memRes  = await api('GET', `/api/vlm-runs-memory?folder=${encodeURIComponent(F.folderName)}&element=${encodeURIComponent(el)}`);
 
-  const baseRun = baseRes.status === 200 && baseRes.runs?.length ? baseRes.runs[0] : null;
-  const memRun  = memRes.status  === 200 && memRes.runs?.length  ? memRes.runs[0]  : null;
+  const baseRun = baseRes.status === 200 ? (baseRes.runs || []).find(r => !r.tiff_name || r.tiff_name === tn) : null;
+  const memRun  = memRes.status  === 200 ? (memRes.runs  || []).find(r => !r.tiff_name || r.tiff_name === tn) : null;
 
   let baseBoxes = [], memBoxes = [];
   if (baseRun?.file) {
@@ -1719,10 +1736,10 @@ async function loadCmpPanels(el, forceOpencv = false) {
     if (r.status === 200) memBoxes = r.boxes || [];
   }
 
-  renderCmpPanel(`cmp-opencv-${el}`,         `cmp-count-opencv-${el}`,         imgSrc,    ocvBoxes,  '#ffd200');
-  renderCmpPanel(`cmp-opencv_dilated-${el}`, `cmp-count-opencv_dilated-${el}`, imgNative, ocvdBoxes, '#ffd200');
-  renderCmpPanel(`cmp-baseline-${el}`,       `cmp-count-baseline-${el}`,       imgSrc,    baseBoxes, '#ffd200');
-  renderCmpPanel(`cmp-memory-${el}`,         `cmp-count-memory-${el}`,         imgSrc,    memBoxes,  '#ffd200');
+  renderCmpPanel(`cmp-opencv-${tn}`,         `cmp-count-opencv-${tn}`,         imgSrc,    ocvBoxes,  '#ffd200');
+  renderCmpPanel(`cmp-opencv_dilated-${tn}`, `cmp-count-opencv_dilated-${tn}`, imgNative, ocvdBoxes, '#ffd200');
+  renderCmpPanel(`cmp-baseline-${tn}`,       `cmp-count-baseline-${tn}`,       imgSrc,    baseBoxes, '#ffd200');
+  renderCmpPanel(`cmp-memory-${tn}`,         `cmp-count-memory-${tn}`,         imgSrc,    memBoxes,  '#ffd200');
 }
 
 function renderCmpPanel(wrapId, countId, imgSrc, boxes, color) {
@@ -1762,11 +1779,12 @@ function renderCmpPanel(wrapId, countId, imgSrc, boxes, color) {
   if (countEl) countEl.textContent = `${boxes.length} boxes`;
 }
 
-async function runOpencvForElement(el) {
-  const card = $(`cmp-el-${el}`);
+async function runOpencvForElement(elInfo) {
+  const tn = elInfo.tiff_name || elInfo.element;
+  const card = $(`cmp-el-${tn}`);
   const statusEl = card?.querySelector('.cmp-ocv-status');
   if (statusEl) statusEl.textContent = 'running…';
-  await loadCmpPanels(el, true);
+  await loadCmpPanels(elInfo.element, tn, true);
   if (statusEl) statusEl.textContent = '';
 }
 
@@ -1779,9 +1797,10 @@ async function runAllOpencv() {
   btn.textContent = 'Running…';
 
   for (const elInfo of _cmpElements) {
-    const statusEl = $(`cmp-el-${elInfo.element}`)?.querySelector('.cmp-ocv-status');
+    const tn = elInfo.tiff_name || elInfo.element;
+    const statusEl = $(`cmp-el-${tn}`)?.querySelector('.cmp-ocv-status');
     if (statusEl) statusEl.textContent = '…';
-    await runOpencvForElement(elInfo.element);
+    await runOpencvForElement(elInfo);
     if (statusEl) statusEl.textContent = '';
   }
 
@@ -1803,9 +1822,10 @@ async function exportCompare() {
   statusEl.textContent = 'exporting…';
   linkEl.hidden = true;
 
-  const elements = _cmpElements.map(e => e.element);
-  const label    = $('cmp-export-label').value.trim();
-  const res = await api('POST', '/api/export-compare', { folder_name: F.folderName, elements, label });
+  const elements  = _cmpElements.map(e => e.element);
+  const tiffNames = _cmpElements.map(e => e.tiff_name || e.element);
+  const label     = $('cmp-export-label').value.trim();
+  const res = await api('POST', '/api/export-compare', { folder_name: F.folderName, elements, tiff_names: tiffNames, label });
 
   btn.disabled = false;
   if (res.status === 200) {
