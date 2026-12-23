@@ -28,6 +28,12 @@ RUNS     = BENCH / "runs"
 
 # Make benchmark helpers importable
 sys.path.insert(0, str(BENCH))
+# Make src/automap_hxn importable (queue, utils)
+sys.path.insert(0, str(REPO / "src"))
+
+# ── Queue state (in-memory, lives for the server process) ─────────────────────
+import datetime as _dt
+QUEUE_HISTORY: list = []   # [{uid, label, cx_um, cy_um, submitted_at, status}]
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -139,14 +145,23 @@ def run_detection(query, body):
                 overlap_count = overlap_pairs([r["box"] for r in regs])
 
             samples_out[s] = {
-                "elements":      elements,
+                "elements":       elements,
                 "element_images": el_images,
-                "library_image": library_img,
+                "library_image":  library_img,
                 "stats": {
                     "total_element_boxes": total_boxes,
                     "library_regions":     len(regs),
                     "overlap_pairs":       overlap_count,
                 },
+                # Region list for queue staging (box = [x, y, w, h] pixels)
+                "regions": [
+                    {
+                        "label":    f"R{k + 1}",
+                        "box":      [int(v) for v in r["box"]],
+                        "elements": r.get("elements", []),
+                    }
+                    for k, r in enumerate(regs)
+                ],
             }
 
         return 200, {
@@ -205,6 +220,140 @@ def run_vlm_cleanup(query, body):
         import traceback
         print(f"[vlm-cleanup] ERROR: {traceback.format_exc()}", flush=True)
         return 500, {"ok": False, "error": str(e)}
+
+
+def queue_status(query, body):
+    """GET /api/queue/status — live status from bluesky queueserver."""
+    try:
+        from automap_hxn.utils import RM
+        st = RM.status()
+        return 200, {
+            "ok":                     True,
+            "connected":              True,
+            "manager_state":          st.get("manager_state", "unknown"),
+            "items_in_queue":         st.get("items_in_queue", 0),
+            "running_item_uid":       st.get("running_item_uid"),
+            "worker_environment_state": st.get("worker_environment_state", "unknown"),
+            "re_state":               st.get("re_state", "unknown"),
+        }
+    except Exception as e:
+        return 200, {"ok": True, "connected": False, "error": str(e)}
+
+
+def queue_submit(query, body):
+    """POST /api/queue/submit  body: {config_path, regions: [{label,cx_px,cy_px,w_px,h_px}]}
+    Converts pixel bbox regions to microns, builds fine scan plan args,
+    submits to bluesky queueserver, records in QUEUE_HISTORY.
+    """
+    if not body:
+        return 400, {"ok": False, "error": "empty body"}
+    config_path = body.get("config_path", "")
+    regions     = body.get("regions", [])
+    if not config_path:
+        return 400, {"ok": False, "error": "config_path required"}
+    if not regions:
+        return 400, {"ok": False, "error": "no regions to submit"}
+
+    cfg_file = REPO / config_path
+    if not cfg_file.exists():
+        return 404, {"ok": False, "error": f"Config not found: {config_path}"}
+
+    try:
+        import pandas as pd
+        from automap_hxn.queue import build_fine_scan_requests, submit_queue_requests
+
+        bench_cfg = json.loads(cfg_file.read_text())
+
+        # Locate the live scan config (has calibration + fine_scan_params)
+        ac_path_str = bench_cfg.get("automap_config", "")
+        if not ac_path_str:
+            return 400, {
+                "ok": False,
+                "error": "This config has no automap_config path — it is a benchmark-only config. "
+                         "Use a live scan config to submit to the queue.",
+            }
+        ac_path = pathlib.Path(ac_path_str)
+        if not ac_path.is_absolute():
+            ac_path = cfg_file.parent / ac_path_str
+        if not ac_path.exists():
+            return 404, {"ok": False, "error": f"automap_config not found: {ac_path}"}
+
+        ac = json.loads(ac_path.read_text())
+        cal   = ac.get("calibration_params", {})
+        mpp_x = float(cal.get("microns_per_pixel_x", 1.0))
+        mpp_y = float(cal.get("microns_per_pixel_y", 1.0))
+        orig_x = float(cal.get("true_origin_x", 0.0))
+        orig_y = float(cal.get("true_origin_y", 0.0))
+
+        rows = []
+        for r in regions:
+            rows.append({
+                "label": r["label"],
+                "cx":    (r["cx_px"] - orig_x) * mpp_x,
+                "cy":    (r["cy_px"] - orig_y) * mpp_y,
+                "num_x": r["w_px"] * mpp_x,
+                "num_y": r["h_px"] * mpp_y,
+            })
+        df = pd.DataFrame(rows)
+
+        mode, requests = build_fine_scan_requests(str(ac_path), df)
+        result = submit_queue_requests(requests)
+
+        now = _dt.datetime.now().isoformat(timespec="seconds")
+        for item in result.get("submitted", []):
+            QUEUE_HISTORY.append({
+                "uid":          item.get("item_uid", ""),
+                "label":        item.get("label", ""),
+                "cx_um":        next((r["cx"] for r in rows if r["label"] == item.get("label")), None),
+                "cy_um":        next((r["cy"] for r in rows if r["label"] == item.get("label")), None),
+                "submitted_at": now,
+                "status":       "submitted",
+                "source":       body.get("source", "material"),
+            })
+
+        return 200, {"ok": True, "submitted": result.get("submitted", []), "mode": mode, "count": len(result.get("submitted", []))}
+
+    except Exception as e:
+        import traceback
+        print(f"[queue-submit] ERROR: {traceback.format_exc()}", flush=True)
+        return 500, {"ok": False, "error": str(e)}
+
+
+def queue_history(query, body):
+    """GET /api/queue/history — return QUEUE_HISTORY with live status updates."""
+    try:
+        from automap_hxn.utils import RM
+        st = RM.status()
+        running_uid  = st.get("running_item_uid")
+        is_idle      = st.get("manager_state") == "idle"
+
+        # Get full list of UIDs still in queue
+        try:
+            qi = RM.queue_get()
+            queued_uids = {i.get("item_uid") for i in qi.get("items", [])}
+        except Exception:
+            queued_uids = None
+
+        for item in QUEUE_HISTORY:
+            if item["status"] in ("done", "failed"):
+                continue
+            uid = item["uid"]
+            if uid == running_uid:
+                item["status"] = "running"
+            elif queued_uids is not None and uid not in queued_uids and uid != running_uid:
+                item["status"] = "done"
+            elif queued_uids is None and is_idle and item["status"] == "running":
+                item["status"] = "done"
+    except Exception:
+        pass  # queue server unreachable — return history as-is
+
+    return 200, {"ok": True, "history": list(QUEUE_HISTORY)}
+
+
+def queue_clear(query, body):
+    """POST /api/queue/clear — wipe in-memory history."""
+    QUEUE_HISTORY.clear()
+    return 200, {"ok": True}
 
 
 def run_shape_detect(query, body):
@@ -430,6 +579,11 @@ ROUTES = {
     ("POST", "/api/run-detection"):    run_detection,
     ("POST", "/api/run-vlm-cleanup"):  run_vlm_cleanup,
     ("POST", "/api/shape-detect"):     run_shape_detect,
+    # Queue server integration
+    ("GET",  "/api/queue/status"):     queue_status,
+    ("POST", "/api/queue/submit"):     queue_submit,
+    ("GET",  "/api/queue/history"):    queue_history,
+    ("POST", "/api/queue/clear"):      queue_clear,
 }
 
 
