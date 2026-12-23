@@ -207,10 +207,229 @@ def run_vlm_cleanup(query, body):
         return 500, {"ok": False, "error": str(e)}
 
 
+def run_shape_detect(query, body):
+    """POST /api/shape-detect
+    Enhanced shape detection pipeline:
+      - Morphological open/close preprocessing
+      - RETR_CCOMP hierarchy for ring (donut) detection
+      - Ellipse fitting via cv2.fitEllipse
+      - HoughCircles as a parallel, robust circle detector
+      - IoU-based NMS to deduplicate overlapping results
+    Returns clean base image + shape data (polygon points) for browser SVG rendering.
+    """
+    if not body:
+        return 400, {"ok": False, "error": "empty body"}
+    image_b64 = body.get("image_b64", "")
+    if not image_b64:
+        return 400, {"ok": False, "error": "image_b64 required"}
+
+    min_area_param = max(1,     float(body.get("min_area",    50)))
+    blur_size      =            int(body.get("blur_size",     5))
+    thresh_type    =            body.get("thresh_type",       "otsu")
+    epsilon_factor = max(0.005, min(0.3, float(body.get("epsilon", 0.04))))
+    morph_op       =            body.get("morph_op",          "none")   # none/open/close/both
+    morph_kernel   = max(3,     int(body.get("morph_kernel",  5)))
+    use_hough      =            bool(body.get("use_hough",    True))
+    fit_ellipses   =            bool(body.get("fit_ellipses", True))
+
+    try:
+        import cv2
+        import numpy as np
+        from collections import Counter
+
+        if "," in image_b64:
+            image_b64 = image_b64.split(",", 1)[1]
+        raw = base64.b64decode(image_b64)
+
+        arr = None
+        try:
+            import tifffile
+            arr = tifffile.imread(io.BytesIO(raw))
+        except Exception:
+            pass
+        if arr is None:
+            buf_np = np.frombuffer(raw, dtype=np.uint8)
+            arr = cv2.imdecode(buf_np, cv2.IMREAD_UNCHANGED)
+        if arr is None:
+            return 400, {"ok": False, "error": "Could not decode image"}
+
+        while arr.ndim > 3:
+            arr = arr[0]
+        if arr.ndim == 3 and arr.shape[2] > 1:
+            gray_raw = arr.max(axis=2)
+        elif arr.ndim == 3:
+            gray_raw = arr[:, :, 0]
+        else:
+            gray_raw = arr
+
+        mn, mx = float(gray_raw.min()), float(gray_raw.max())
+        gray8 = ((gray_raw.astype(np.float32) - mn) / (mx - mn) * 255).astype(np.uint8) \
+                if mx > mn else np.zeros_like(gray_raw, dtype=np.uint8)
+
+        h0, w0 = gray8.shape
+        if max(h0, w0) < 1024:
+            scale = 1024 / max(h0, w0)
+            gray8 = cv2.resize(gray8, (int(w0 * scale), int(h0 * scale)), interpolation=cv2.INTER_NEAREST)
+        h, w = gray8.shape
+
+        # Base image (no annotations) for browser SVG rendering
+        display = cv2.cvtColor(gray8, cv2.COLOR_GRAY2BGR)
+        ok_base, buf_base = cv2.imencode(".png", display)
+        base_b64 = ("data:image/png;base64," + base64.b64encode(buf_base.tobytes()).decode()) if ok_base else ""
+
+        # ── Preprocessing ────────────────────────────────────────────
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        enhanced = clahe.apply(gray8)
+
+        mk = morph_kernel | 1   # ensure odd
+        morph_kern = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (mk, mk))
+        if morph_op in ("open",  "both"):
+            enhanced = cv2.morphologyEx(enhanced, cv2.MORPH_OPEN,  morph_kern)
+        if morph_op in ("close", "both"):
+            enhanced = cv2.morphologyEx(enhanced, cv2.MORPH_CLOSE, morph_kern)
+
+        if blur_size > 1:
+            bk = blur_size | 1
+            processed = cv2.GaussianBlur(enhanced, (bk, bk), 0)
+        else:
+            processed = enhanced
+
+        if thresh_type == "adaptive":
+            thresh_img = cv2.adaptiveThreshold(
+                processed, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2)
+        else:
+            _, thresh_img = cv2.threshold(processed, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        # ── Contour detection (CCOMP gives outer + hole hierarchy) ───
+        contours, hierarchy = cv2.findContours(thresh_img, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        h_arr = hierarchy[0] if hierarchy is not None else []
+
+        shapes = []
+        for idx, cnt in enumerate(contours):
+            # Skip inner holes — they belong to ring shapes
+            if idx < len(h_arr) and h_arr[idx][3] >= 0:
+                continue
+
+            area = cv2.contourArea(cnt)
+            if area < min_area_param:
+                continue
+
+            peri = cv2.arcLength(cnt, True)
+            if peri == 0:
+                continue
+
+            approx = cv2.approxPolyDP(cnt, epsilon_factor * peri, True)
+            n = len(approx)
+            circularity = 4 * np.pi * area / (peri * peri)
+
+            # Ring: outer contour that has at least one inner hole
+            has_child = idx < len(h_arr) and h_arr[idx][2] >= 0
+
+            if has_child:
+                shape_type = "ring"
+            elif n == 3:
+                shape_type = "triangle"
+            elif n == 4:
+                shape_type = "rectangle"
+            elif circularity > 0.78 and n >= 6:
+                shape_type = "circle"
+            elif fit_ellipses and len(cnt) >= 5:
+                # Fit an ellipse; classify by aspect ratio + fit quality
+                (_, _), (MA, ma), _ = cv2.fitEllipse(cnt)
+                if MA > 0:
+                    aspect   = min(MA, ma) / max(MA, ma)
+                    fit_qual = area / (np.pi * (MA / 2) * (ma / 2))
+                    if aspect < 0.72 and fit_qual > 0.60:
+                        shape_type = "ellipse"
+                    elif aspect >= 0.72 and circularity > 0.55 and fit_qual > 0.60:
+                        shape_type = "circle"
+                    else:
+                        shape_type = "polygon"
+                else:
+                    shape_type = "polygon"
+            else:
+                shape_type = "polygon"
+
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            shapes.append({
+                "type":     shape_type,
+                "vertices": int(n),
+                "area":     round(float(area), 1),
+                "bbox":     [int(x), int(y), int(bw), int(bh)],
+                "points":   approx.reshape(-1, 2).tolist(),
+                "source":   "contour",
+            })
+
+        # ── HoughCircles (parallel circle detector) ───────────────────
+        if use_hough:
+            hough_blur = cv2.GaussianBlur(enhanced, (9, 9), 2)
+            min_r = max(3, int(np.sqrt(min_area_param / np.pi)))
+            max_r = min(h, w) // 3
+            circles = cv2.HoughCircles(
+                hough_blur, cv2.HOUGH_GRADIENT,
+                dp=1.2, minDist=max(10, h // 20),
+                param1=60, param2=28,
+                minRadius=min_r, maxRadius=max_r,
+            )
+            if circles is not None:
+                for cx, cy, r in np.round(circles[0]).astype(int):
+                    area = float(np.pi * r * r)
+                    if area < min_area_param:
+                        continue
+                    angles = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+                    pts = [[int(cx + r * np.cos(a)), int(cy + r * np.sin(a))] for a in angles]
+                    shapes.append({
+                        "type":     "circle",
+                        "vertices": 0,
+                        "area":     round(area, 1),
+                        "bbox":     [max(0, int(cx - r)), max(0, int(cy - r)), int(2 * r), int(2 * r)],
+                        "points":   pts,
+                        "source":   "hough",
+                    })
+
+        # ── NMS: remove duplicates (Hough often overlaps contour circles) ──
+        def _iou(b1, b2):
+            ix1 = max(b1[0], b2[0]);           iy1 = max(b1[1], b2[1])
+            ix2 = min(b1[0]+b1[2], b2[0]+b2[2]); iy2 = min(b1[1]+b1[3], b2[1]+b2[3])
+            inter = max(0, ix2-ix1) * max(0, iy2-iy1)
+            union = b1[2]*b1[3] + b2[2]*b2[3] - inter
+            return inter / union if union > 0 else 0.0
+
+        shapes.sort(key=lambda s: s["area"], reverse=True)
+        kept = []
+        for s in shapes:
+            if all(_iou(s["bbox"], k["bbox"]) < 0.4 for k in kept):
+                kept.append(s)
+        shapes = kept
+
+        tc = Counter(s["type"] for s in shapes)
+        return 200, {
+            "ok":         True,
+            "base_image": base_b64,
+            "shapes":     shapes,
+            "stats": {
+                "total":      len(shapes),
+                "circles":    tc.get("circle",    0),
+                "ellipses":   tc.get("ellipse",   0),
+                "triangles":  tc.get("triangle",  0),
+                "rectangles": tc.get("rectangle", 0),
+                "polygons":   tc.get("polygon",   0),
+                "rings":      tc.get("ring",      0),
+                "image_size": [w, h],
+            },
+        }
+
+    except Exception as e:
+        import traceback
+        print(f"[shape-detect] ERROR: {traceback.format_exc()}", flush=True)
+        return 500, {"ok": False, "error": str(e)}
+
+
 ROUTES = {
     ("GET",  "/api/configs"):          list_configs,
     ("POST", "/api/run-detection"):    run_detection,
     ("POST", "/api/run-vlm-cleanup"):  run_vlm_cleanup,
+    ("POST", "/api/shape-detect"):     run_shape_detect,
 }
 
 

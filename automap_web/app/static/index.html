@@ -9,22 +9,52 @@
 </head>
 <body>
 
-<header class="topbar">
+<!-- ── Home screen ── -->
+<div id="home-screen" class="home-screen">
+  <div class="home-inner">
+    <div class="home-hero">
+      <div class="home-logo">AutoMap Web</div>
+      <p class="home-sub">HXN · Nanoscale X-ray fluorescence analysis tools</p>
+    </div>
+    <div class="home-cards">
+      <button class="home-card" id="btn-mode-automap">
+        <div class="home-card-icon">◈</div>
+        <div class="home-card-title">AutoMap Pipeline</div>
+        <div class="home-card-desc">Full XRF analysis workflow — config, OpenCV particle detection, material library, and VLM cleanup.</div>
+        <div class="home-card-tags">
+          <span>Config</span><span>Detect</span><span>Material</span><span>VLM</span>
+        </div>
+      </button>
+      <button class="home-card" id="btn-mode-shape">
+        <div class="home-card-icon">◯</div>
+        <div class="home-card-title">Shape Detector</div>
+        <div class="home-card-desc">Upload any TIFF and detect geometric shapes with OpenCV. Stats and shape list update in real time.</div>
+        <div class="home-card-tags">
+          <span>Upload</span><span>Contours</span><span>Stats</span>
+        </div>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- ── Shared top bar (hidden on home) ── -->
+<header class="topbar" id="topbar" hidden>
   <div class="brand">
-    <b>AutoMap Web</b>
-    <span>HXN · OpenCV detection + VLM cleanup</span>
+    <b id="topbar-title">AutoMap Web</b>
+    <span id="topbar-subtitle">HXN · OpenCV detection + VLM cleanup</span>
   </div>
   <span class="badge" id="status-badge">no config</span>
-  <nav class="tabs" role="tablist">
+  <nav class="tabs" id="automap-tabs" role="tablist">
     <button role="tab" data-tab="config" aria-selected="true">Config</button>
     <button role="tab" data-tab="detections">Detections</button>
     <button role="tab" data-tab="material">Material</button>
     <button role="tab" data-tab="vlm">VLM Cleanup</button>
   </nav>
+  <button id="btn-home" class="btn-home">← Home</button>
 </header>
 
 <!-- ── Config ── -->
-<main id="tab-config" class="tab">
+<main id="tab-config" class="tab" hidden>
   <div class="config-grid">
 
     <section class="card">
@@ -100,6 +130,144 @@
       <img id="vlm-img" alt="VLM cleanup result">
     </div>
   </section>
+</main>
+
+<!-- ── Shape Detector ── -->
+<main id="tab-shape" class="tab" hidden>
+  <div class="shape-layout">
+
+    <!-- Left: viewer + controls -->
+    <section class="card shape-viewer-card">
+      <h3>Shape Detection</h3>
+
+      <!-- Upload / run row -->
+      <div class="row" style="margin-top:0;margin-bottom:8px">
+        <input type="file" id="shape-file" accept=".tif,.tiff,.png,.jpg,.jpeg" style="display:none">
+        <button id="btn-shape-upload">Upload TIFF…</button>
+        <button class="primary" id="btn-shape-run" disabled>Detect Shapes</button>
+        <div class="btn-group" id="overlay-toggle" style="margin-left:4px">
+          <button class="seg active" data-val="on">Overlay on</button>
+          <button class="seg" data-val="off">Overlay off</button>
+        </div>
+        <span class="mut" id="shape-filename" style="font-size:13px">No file selected</span>
+        <span class="mut" id="shape-status" style="font-size:13px"></span>
+      </div>
+
+      <!-- Collapsible detection controls -->
+      <details class="ctrl-panel" id="shape-controls">
+        <summary>Detection Parameters</summary>
+        <div class="ctrl-grid">
+          <div class="ctrl-item">
+            <label for="ctrl-min-area">Min area</label>
+            <input type="range" id="ctrl-min-area" min="10" max="2000" step="10" value="50">
+            <span class="ctrl-val" id="ctrl-min-area-val">50 px²</span>
+          </div>
+          <div class="ctrl-item">
+            <label>Blur</label>
+            <div class="btn-group" id="ctrl-blur-group">
+              <button class="seg" data-val="1">None</button>
+              <button class="seg" data-val="3">3×3</button>
+              <button class="seg active" data-val="5">5×5</button>
+              <button class="seg" data-val="7">7×7</button>
+            </div>
+          </div>
+          <div class="ctrl-item">
+            <label>Threshold</label>
+            <div class="btn-group" id="ctrl-thresh-group">
+              <button class="seg active" data-val="otsu">Otsu</button>
+              <button class="seg" data-val="adaptive">Adaptive</button>
+            </div>
+          </div>
+          <div class="ctrl-item">
+            <label for="ctrl-epsilon">Epsilon</label>
+            <input type="range" id="ctrl-epsilon" min="1" max="15" step="1" value="4">
+            <span class="ctrl-val" id="ctrl-epsilon-val">0.04</span>
+          </div>
+          <div class="ctrl-item">
+            <label>Morphology</label>
+            <div class="btn-group" id="ctrl-morph-group">
+              <button class="seg active" data-val="none">None</button>
+              <button class="seg" data-val="open">Open</button>
+              <button class="seg" data-val="close">Close</button>
+              <button class="seg" data-val="both">Both</button>
+            </div>
+          </div>
+          <div class="ctrl-item">
+            <label>Morph kernel</label>
+            <div class="btn-group" id="ctrl-morphk-group">
+              <button class="seg" data-val="3">3px</button>
+              <button class="seg active" data-val="5">5px</button>
+              <button class="seg" data-val="7">7px</button>
+              <button class="seg" data-val="11">11px</button>
+            </div>
+          </div>
+          <div class="ctrl-item">
+            <label>HoughCircles</label>
+            <div class="btn-group" id="ctrl-hough-group">
+              <button class="seg active" data-val="1">On</button>
+              <button class="seg" data-val="0">Off</button>
+            </div>
+          </div>
+          <div class="ctrl-item">
+            <label>Fit ellipses</label>
+            <div class="btn-group" id="ctrl-ellipse-group">
+              <button class="seg active" data-val="1">On</button>
+              <button class="seg" data-val="0">Off</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <!-- Image + SVG overlay viewer (matches feedback GUI pattern) -->
+      <div class="shape-stage-scroll">
+        <div class="shape-stage" id="shape-stage" hidden>
+          <img id="shape-img" alt="">
+          <svg id="shape-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+        </div>
+        <div class="shape-placeholder" id="shape-placeholder">Upload a TIFF to begin</div>
+      </div>
+    </section>
+
+    <!-- Right: stats + list -->
+    <aside class="shape-stats-panel">
+      <section class="card" style="margin-bottom:12px">
+        <h3>Summary</h3>
+        <div class="stats-row" id="shape-summary-stats">
+          <div class="stat-box"><b id="ss-total">—</b><span>total</span></div>
+          <div class="stat-box"><b id="ss-circles"   style="color:#2a94d6">—</b><span>circles</span></div>
+          <div class="stat-box"><b id="ss-ellipses"  style="color:#40c0e0">—</b><span>ellipses</span></div>
+          <div class="stat-box"><b id="ss-triangles" style="color:#2e9e55">—</b><span>triangles</span></div>
+          <div class="stat-box"><b id="ss-rects"     style="color:#c97d1a">—</b><span>rectangles</span></div>
+          <div class="stat-box"><b id="ss-poly"      style="color:#8c3bcc">—</b><span>polygons</span></div>
+          <div class="stat-box"><b id="ss-rings"     style="color:#e05050">—</b><span>rings</span></div>
+        </div>
+        <div class="kv" id="shape-img-info" style="margin-top:10px;font-size:12.5px"></div>
+      </section>
+
+      <section class="card shape-list-card">
+        <!-- Filter toggles -->
+        <div class="filter-row" id="shape-filter-row">
+          <span class="mut" style="font-size:11.5px;flex:none">Filter:</span>
+          <button class="filter-btn active" data-type="circle"    style="--fc:#2a94d6">● Circ</button>
+          <button class="filter-btn active" data-type="ellipse"   style="--fc:#40c0e0">◉ Ellip</button>
+          <button class="filter-btn active" data-type="triangle"  style="--fc:#2e9e55">▲ Tri</button>
+          <button class="filter-btn active" data-type="rectangle" style="--fc:#c97d1a">■ Rect</button>
+          <button class="filter-btn active" data-type="polygon"   style="--fc:#8c3bcc">◆ Poly</button>
+          <button class="filter-btn active" data-type="ring"      style="--fc:#e05050">◎ Ring</button>
+        </div>
+        <h3 style="margin-top:8px">Shapes <span class="mut" id="shape-list-count"></span></h3>
+        <div class="shape-list" id="shape-list">
+          <p class="mut" style="font-size:13px;margin:4px 0">No shapes detected yet.</p>
+        </div>
+        <!-- Download row -->
+        <div class="row" style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border)">
+          <button id="btn-dl-png" disabled>↓ PNG</button>
+          <button id="btn-dl-csv" disabled>↓ CSV</button>
+        </div>
+      </section>
+    </aside>
+
+  </div>
 </main>
 
 <div class="toast" id="toast" hidden></div>
