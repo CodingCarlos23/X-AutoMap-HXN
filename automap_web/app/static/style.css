@@ -48,6 +48,8 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 .kv span:nth-child(odd) { color: var(--gray-60); }
 select { font: inherit; padding: 4px 8px; border: 1px solid var(--gray-30); border-radius: 4px;
          background: var(--surface); width: 100%; margin-top: 4px; }
+select[size] { height: auto; overflow-y: auto; padding: 0; }
+select[size] option { padding: 5px 8px; }
 
 /* ── progress ── */
 .bar { height: 8px; background: var(--gray-10); border-radius: 4px; overflow: hidden; }

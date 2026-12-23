@@ -216,6 +216,13 @@ def run_automap(sample: dict, base_cfg: dict, method: str, method_block: dict,
     params = copy.deepcopy(base_cfg)
     params.setdefault("scan_params", {})["scan_id"] = sample["scan_id"]
     params.setdefault("export_params", {})["out_dir"] = str(work)
+    # Restrict to only the elements actually present in this sample so
+    # wait_for_element_tiffs doesn't hang waiting for filtered-out elements.
+    present = sorted(sample["tiffs"].keys())
+    ep = params.setdefault("export_params", {})
+    ep["elem_list"] = [present]
+    # Force off intensity-filter grouping — the benchmark uses plain elem_list.
+    ep["use_intensity_filter"] = False
     params.setdefault("segmentation_params", {})["blob_detection_method"] = method
     if method_block:
         params.setdefault("detection_methods", {})[method] = method_block

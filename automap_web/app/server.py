@@ -52,18 +52,32 @@ def todo(what):
     return 501, {"ok": False, "todo": what}
 
 
+def _norm_box_px(box, img) -> list:
+    """Convert a normalized {x1,y1,x2,y2} dict to pixel [x,y,w,h] using img shape."""
+    h, w = img.shape[:2]
+    if isinstance(box, dict):
+        x1 = int(box["x1"] * w);  y1 = int(box["y1"] * h)
+        x2 = int(box["x2"] * w);  y2 = int(box["y2"] * h)
+        return [x1, y1, max(1, x2 - x1), max(1, y2 - y1)]
+    # Already [x,y,w,h] pixel list
+    return [int(v) for v in box]
+
+
 # ── API handlers ──────────────────────────────────────────────────────────────
 
 def list_configs(query, body):
-    """GET /api/configs — list JSON configs in benchmarks/configs/"""
+    """GET /api/configs — list JSON configs in benchmarks/configs/ (recursive)"""
     if not CONFIGS.exists():
         return 200, {"ok": True, "configs": []}
     cfgs = []
-    for p in sorted(CONFIGS.glob("*.json")):
+    for p in sorted(CONFIGS.rglob("*.json")):
         try:
             d = json.loads(p.read_text())
+            # Show subfolder prefix in name so duplicates are distinguishable
+            rel = p.relative_to(CONFIGS)
+            display_name = str(rel)   # e.g. "subdir/my_config.json"
             cfgs.append({
-                "name":       p.name,
+                "name":       display_name,
                 "path":       str(p.relative_to(REPO)),
                 "sample_dir": d.get("sample_dir", ""),
                 "model":      d.get("vlm_cleanup", {}).get("model", d.get("vlm", {}).get("model", "?")),
@@ -153,15 +167,15 @@ def run_detection(query, body):
                     "library_regions":     len(regs),
                     "overlap_pairs":       overlap_count,
                 },
-                # Region list for queue staging (box = [x, y, w, h] pixels)
+                # Region list for queue staging (box = [x, y, w, h] pixels in upscaled image)
                 "regions": [
                     {
                         "label":    f"R{k + 1}",
-                        "box":      [int(v) for v in r["box"]],
+                        "box":      _norm_box_px(r["box"], big),
                         "elements": r.get("elements", []),
                     }
                     for k, r in enumerate(regs)
-                ],
+                ] if big is not None else [],
             }
 
         return 200, {
@@ -274,7 +288,10 @@ def queue_submit(query, body):
             }
         ac_path = pathlib.Path(ac_path_str)
         if not ac_path.is_absolute():
-            ac_path = cfg_file.parent / ac_path_str
+            # Try repo-root-relative first (e.g. "benchmarks/configs/..."), then cfg-dir-relative
+            ac_path = REPO / ac_path_str
+            if not ac_path.exists():
+                ac_path = cfg_file.parent / ac_path_str
         if not ac_path.exists():
             return 404, {"ok": False, "error": f"automap_config not found: {ac_path}"}
 

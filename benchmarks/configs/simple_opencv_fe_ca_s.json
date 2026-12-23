@@ -1,0 +1,30 @@
+{
+  "run_name": "simple_opencv_fe_ca_s",
+  "sample_dir": "data/7by7_automap/automap_0",
+  "elements": ["Fe", "Ca", "S"],
+  "automap_config": "benchmarks/configs/live_scan_demo_2by2_3groups_intensity_filter_noAr.json",
+  "automap_raw": false,
+  "stardist": {
+    "enabled": false,
+    "model_name": "2D_versatile_fluo",
+    "prob_thresh": 0.5,
+    "nms_thresh": 0.4,
+    "min_size": 10
+  },
+  "vlm": {
+    "model": "claude-sonnet-4-6",
+    "variants": [],
+    "normalize": true,
+    "upscale": true,
+    "car_cell_px": 5,
+    "car_stretch_pct": 95,
+    "max_workers": 4
+  },
+  "match_iou": 0.25,
+  "phase_match_overlap": 0.5,
+  "level3": { "enabled": false },
+  "vlm_cleanup": {
+    "model": "claude-sonnet-4-6",
+    "max_tokens": 16384
+  }
+}

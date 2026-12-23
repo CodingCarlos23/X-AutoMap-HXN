@@ -76,8 +76,8 @@ async function loadConfigs() {
   A.configs = res.configs || [];
   const sel = $('config-select');
   sel.replaceChildren();
-  sel.append(new Option('— select a config —', ''));
   for (const c of A.configs) sel.append(new Option(c.name, c.path));
+  sel.size = Math.max(4, A.configs.length);
 }
 
 $('config-select').addEventListener('change', e => {
