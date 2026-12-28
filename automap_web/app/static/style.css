@@ -2,7 +2,8 @@
 :root {
   --blue-5: #f0f6fb; --blue-10: #d9e8f6; --blue-60: #005ea2; --blue-70: #1a4480;
   --gray-5: #f6f6f6; --gray-10: #e6e6e6; --gray-30: #adadad; --gray-60: #565c65; --gray-90: #1b1b1b;
-  --good: #2e7d32; --bad: #b71c1c;
+  --good: #2e7d32; --good-bg: #e8f5e9; --bad: #b71c1c;
+  --vlm-red: #ff5a4d; --vlm-red-bg: #fff0ee;
   --surface: #ffffff; --page: #f4f6f8; --border: #dfe1e2;
   --font: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
@@ -60,17 +61,126 @@ select[size] option { padding: 5px 8px; }
 .stat-box span { font-size: 11.5px; color: var(--gray-60); }
 
 /* ── image viewer ── */
-.viewer-wrap { background: #111; border-radius: 8px; overflow: hidden; margin-top: 10px; line-height: 0; }
-.viewer-wrap img { width: 100%; image-rendering: pixelated; display: block; }
+.viewer-wrap { background: #111; border-radius: 8px; overflow: hidden; margin-top: 10px; line-height: 0;
+               display: flex; align-items: center; justify-content: center; }
+.viewer-wrap img { max-width: 100%; max-height: 100%; width: auto; height: auto;
+                   image-rendering: pixelated; display: block; }
 
 /* ── detection tab ── */
-.detect-layout { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: 14px; }
+#tab-detections { overflow: hidden; }
+.detect-layout { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: 14px; height: 100%; align-items: stretch; }
+.detect-viewer-card { display: flex; flex-direction: column; min-height: 0; }
+
+.detect-stage-scroll { flex: 1; min-height: 0; overflow: hidden; background: #111;
+                        border-radius: 8px; display: flex; align-items: center; justify-content: center;
+                        margin-top: 10px; }
+.detect-stage { position: relative; line-height: 0; }
+.detect-stage img { width: 100%; height: 100%; display: block; image-rendering: pixelated;
+                    user-select: none; -webkit-user-drag: none; }
+#detect-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+#detect-svg rect { transition: fill .08s; }
+.detect-placeholder { color: var(--gray-30); font-size: 14px; }
+
+/* ── tooltip (benchmark style) ── */
+.detect-tooltip { position: fixed; pointer-events: none; z-index: 50; max-width: 380px;
+                  background: #1c1f24; color: #f2f2f0; border: 1px solid #454a52;
+                  border-radius: 6px; padding: 8px 11px; font-size: 12.5px; line-height: 1.4;
+                  box-shadow: 0 4px 14px rgba(0,0,0,.45); }
+.t-head { font-size: 13px; font-weight: 700; color: #fff; }
+.t-loc  { font-size: 11.5px; color: #e5e5e2; margin-top: 2px; }
+.t-meta { font-size: 11px;   color: #9a9994; }
+.t-warn { margin: 4px 0 3px; font-size: 11px; font-weight: 700; color: #ffcc33; }
+.t-row  { display: block; margin-top: 3px; color: #dcdcd8; font-size: 12px; }
+.t-lbl  { font-weight: 700; color: #fff; }
+.t-sec  { margin-top: 7px; padding-top: 5px; border-top: 1px solid #454a52;
+          font-weight: 700; color: #fff; font-size: 12px; }
+.t-dim  { color: #9a9994; }
+.t-ok   { color: #7ddc8a; font-weight: 700; }
+.el     { font-weight: 700; }
+/* ── toolbar row above stage ── */
+.vbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0 2px; }
+
+/* ── file path info labels (topbar inline) ── */
+.file-path-info { font-size: 11px; color: var(--gray-30); font-family: var(--mono); white-space: nowrap;
+                  overflow: hidden; text-overflow: ellipsis; }
+
+/* ── sidebar file location blocks ── */
+.file-loc-block { font-size: 11px; }
+.file-loc-dir   { font-family: var(--mono); font-size: 10px; color: var(--blue-60); word-break: break-all;
+                  overflow-wrap: break-word; padding: 4px 7px; background: var(--gray-5);
+                  border-radius: 4px; border: 1px solid var(--border); margin-bottom: 6px; }
+.file-loc-entry { margin-bottom: 4px; }
+.file-loc-name  { font-family: var(--mono); font-size: 10px; color: var(--gray-90);
+                  word-break: break-word; display: block; }
+.file-loc-desc  { font-size: 10.5px; color: var(--gray-60); line-height: 1.4;
+                  display: block; margin-top: 1px; }
+#run-files-info { margin-top: 10px; padding: 8px 10px; background: var(--gray-5); border-radius: 6px;
+                  font-size: 11.5px; line-height: 1.65; border: 1px solid var(--border); }
+#run-files-info .fi-dir  { font-family: var(--mono); color: var(--blue-60); font-size: 11px;
+                            user-select: all; word-break: break-all; }
+#run-files-info .fi-row  { display: flex; gap: 8px; align-items: baseline; margin-top: 3px; }
+#run-files-info .fi-path { font-family: var(--mono); color: var(--gray-90); font-size: 11px; flex-shrink: 0; }
+#run-files-info .fi-desc { color: var(--gray-60); font-size: 11px; }
+#run-files-info a        { color: var(--blue-60); font-size: 11.5px; }
 .element-list { list-style: none; margin: 8px 0 0; padding: 0; }
 .element-list li { display: flex; align-items: center; gap: 8px; padding: 5px 8px;
                    border-radius: 4px; cursor: pointer; font-size: 13px; }
 .element-list li:hover { background: var(--blue-5); }
 .element-list li.sel { background: var(--blue-10); font-weight: 600; }
 .element-list .dot { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+
+/* ── Material + VLM tabs: sidebar layout ── */
+#tab-material, #tab-vlm { overflow: hidden; }
+.viewer-tab-layout { display: grid; grid-template-columns: minmax(0,1fr) 268px; gap: 14px; height: 100%; }
+.viewer-tab-main { display: flex; flex-direction: column; min-height: 0; }
+.viewer-tab-main .viewer-wrap { flex: 1; min-height: 0; }  /* VLM tab still uses viewer-wrap */
+.viewer-tab-side { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; min-height: 0; }
+
+/* ── material SVG stage (replaces viewer-wrap in Material tab) ── */
+.mat-stage-scroll { flex: 1; min-height: 0; overflow: hidden; background: #111;
+                    border-radius: 8px; display: flex; align-items: center; justify-content: center;
+                    margin-top: 10px; }
+.mat-stage { position: relative; line-height: 0; }
+.mat-stage img { width: 100%; height: 100%; display: block; image-rendering: pixelated;
+                 user-select: none; -webkit-user-drag: none; }
+#material-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.mat-placeholder { color: var(--gray-30); font-size: 14px; }
+
+/* ── VLM stage (same pattern as mat-stage) ── */
+.vlm-stage-scroll { flex: 1; min-height: 0; overflow: hidden; background: #111;
+                    border-radius: 8px; display: flex; align-items: center; justify-content: center;
+                    margin-top: 10px; }
+.vlm-stage { position: relative; line-height: 0; }
+.vlm-stage img { width: 100%; height: 100%; display: block; image-rendering: pixelated;
+                 user-select: none; -webkit-user-drag: none; }
+#vlm-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.vlm-placeholder { color: var(--gray-30); font-size: 14px; }
+
+/* ── region cards (material + VLM sidebars) ── */
+.region-card { border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px;
+               margin-bottom: 8px; cursor: pointer; transition: background .1s, border-color .1s; }
+.region-card:last-child { margin-bottom: 0; }
+.region-card:hover, .region-card.hl { background: var(--blue-5); border-color: var(--blue-60); }
+/* Selected (staged) state — green, overrides hover */
+/* Material: selected = green */
+.region-card.region-selected { border-color: var(--good) !important; background: rgba(46,125,50,.06) !important; }
+.region-card.region-selected .region-label { color: var(--good); }
+.region-card.region-selected:hover { background: rgba(46,125,50,.12) !important; }
+/* VLM cards: default = neutral border, selected = green (same as material) */
+.vlm-card { border-color: var(--border); }
+.region-card-top { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; flex-wrap: wrap; }
+.region-label { font-weight: 700; font-size: 13px; color: var(--blue-70); min-width: 24px; flex: none; }
+.el-chip { font-size: 11px; padding: 1px 6px; border-radius: 10px; font-weight: 600; color: #fff; flex: none; }
+.conf-badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; font-weight: 600;
+              margin-left: auto; white-space: nowrap; }
+.conf-high { background: var(--good); color: #fff; }
+.conf-low  { background: #c97d1a; color: #fff; }
+.conf-none { background: var(--gray-30); color: var(--gray-90); }
+.region-material { font-size: 12.5px; font-weight: 600; color: var(--gray-90); margin-bottom: 4px; }
+.region-no-match { font-size: 12px; color: var(--gray-30); font-style: italic; margin-bottom: 4px; }
+.region-ratios { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.ratio-item { display: flex; align-items: center; gap: 3px; font-size: 11.5px; }
+.ratio-bar { height: 5px; border-radius: 3px; min-width: 2px; flex: none; }
 
 /* ── toast ── */
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%);

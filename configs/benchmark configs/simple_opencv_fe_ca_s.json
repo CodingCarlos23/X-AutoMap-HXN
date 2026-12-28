@@ -2,7 +2,7 @@
   "run_name": "simple_opencv_fe_ca_s",
   "sample_dir": "data/7by7_automap/automap_0",
   "elements": ["Fe", "Ca", "S"],
-  "automap_config": "benchmarks/configs/live_scan_demo_2by2_3groups_intensity_filter_noAr.json",
+  "automap_config": "configs/benchmark configs/live_scan_demo_2by2_3groups_intensity_filter_noAr.json",
   "automap_raw": false,
   "stardist": {
     "enabled": false,

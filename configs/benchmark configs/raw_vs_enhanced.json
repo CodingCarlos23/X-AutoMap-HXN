@@ -1,8 +1,8 @@
 {
-  "run_name": "raw_enhanced_car_high_recall",
+  "run_name": "raw_vs_enhanced",
   "sample_dir": "benchmarks/test_samples/10 Samples/automap_0",
   "elements": [],
-  "automap_config": "benchmarks/configs/live_scan_demo_2by2_3groups_intensity_filter_noAr.json",
+  "automap_config": "configs/benchmark configs/live_scan_demo_2by2_3groups_intensity_filter_noAr.json",
   "automap_raw": false,
   "stardist": {
     "enabled": false,
@@ -15,10 +15,8 @@
     "model": "claude-sonnet-4-6",
     "variants": [
       "raw",
-      "enhanced",
-      "car_standalone"
+      "enhanced"
     ],
-    "locate_prompt": "high_recall",
     "normalize": true,
     "upscale": true,
     "enhanced_scale": 6,
@@ -31,8 +29,7 @@
     "sample_context": "urban aerosol PM",
     "prompt_suffix": {
       "raw": "",
-      "enhanced": "",
-      "car_standalone": "In this image the scan has been redrawn as a grid of small car emoji on a white background. Each car is one small patch of the scan: the more opaque (darker red) a car, the stronger the element signal in that patch; faint or invisible cars are background. A particle is a cluster of neighbouring opaque cars: draw ONE box around each cluster, not around each car."
+      "enhanced": ""
     }
   },
   "match_iou": 0.25,

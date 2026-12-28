@@ -666,6 +666,87 @@ def _library_vs_llm(results: dict, ph: dict) -> str:
             '<th>Region F1</th><th>Matched</th><th>Element Jaccard</th></tr>' + "".join(rows) + "</table></div>")
 
 
+def _files_section(run_dir: pathlib.Path, results: dict) -> str:
+    """Section listing every created file and the source TIFFs that were read."""
+    e = html.escape
+    abs_path = str(run_dir.resolve())
+
+    _DESCS: dict[str, str] = {
+        "results.json":                   "All detection + phase results for every method and element",
+        "index.html":                     "This benchmark report (open directly in a browser)",
+        "automap_config_used.json":       "Snapshot of the AutoMap config used for this run",
+        "MASTER_raw_detections.json":     "Every raw blob detected, all elements, before union grouping",
+        "phase_detections.json":          "Union clusters with material library matches and element ratios",
+        "vlm_input.png":                  "Composite image sent to the VLM for cleanup",
+        "3_vlm_boxes.png":                "VLM-cleaned boxes drawn on the composite",
+        "materials_composite.png":        "All-element composite, no boxes",
+        "materials_composite_boxes.png":  "All-element composite with material region boxes",
+        "phase_all_boxes.png":            "All detection boxes drawn on composite",
+        "phase_all_unions.png":           "All union regions drawn on composite",
+        "phase_matches.png":              "Matched material regions drawn on composite",
+    }
+    def _d(p: pathlib.Path) -> str:
+        d = _DESCS.get(p.name)
+        if d: return d
+        n = p.name
+        if n.startswith("fine_scans_table") and n.endswith(".csv"):
+            return "Fine scan queue positions — ready to submit to the beamline queue server"
+        if n.endswith("_original.png"):
+            return f"{n[:-len('_original.png')]} — raw normalized TIFF scaled 0–255"
+        if n.endswith("_model_input.png"):
+            return f"{n[:-len('_model_input.png')]} — preprocessed image fed to OpenCV (normalized + dilated)"
+        if n.endswith("_original_boxes.png"):
+            return f"{n[:-len('_original_boxes.png')]} — original with detection boxes baked in"
+        if n.endswith("_model_input_boxes.png"):
+            return f"{n[:-len('_model_input_boxes.png')]} — model input with detection boxes baked in"
+        if n.endswith("_all_blobs.json"):   return "All raw blobs for this detection method"
+        if n.endswith("_materials.json"):   return "Material library match results for this method"
+        if n.startswith("group_all_boxes") and n.endswith(".json"): return "All union boxes for this element group"
+        if n.startswith("group_unions")     and n.endswith(".json"): return "Union clusters for this element group"
+        if n.startswith("analysis_plot")    and n.endswith(".png"):  return "Analysis summary plot"
+        if n.endswith(".tiff"): return "TIFF visualization"
+        return ""
+
+    rows_html = ""
+    for p in sorted(run_dir.rglob("*")):
+        if not p.is_file(): continue
+        rel   = str(p.relative_to(run_dir))
+        parts = rel.replace("\\", "/").split("/")
+        depth = len(parts) - 1
+        indent = "&nbsp;" * (depth * 3)
+        prefix = "└ " if depth else ""
+        rows_html += (f"<tr><td><code style='font-size:.78rem'>{indent}{e(prefix)}"
+                      f"<b>{e(parts[-1])}</b></code></td>"
+                      f"<td style='color:var(--text-secondary);font-size:.82rem'>{e(_d(p))}</td></tr>")
+
+    # Input TIFFs (source data, not created)
+    cfg     = results.get("config", {})
+    s_dir   = cfg.get("sample_dir", "")
+    elements = cfg.get("elements", [])
+    input_rows = ""
+    if s_dir and elements:
+        for el in elements:
+            input_rows += (f"<tr><td><code style='font-size:.78rem'>{e(s_dir)}/scan_*_{e(el)}.tiff</code></td>"
+                           f"<td style='color:var(--text-secondary);font-size:.82rem'>"
+                           f"{e(el)} source XRF scan TIFF — read-only, not modified</td></tr>")
+
+    input_block = (f"<h3>Input data (read, not modified)</h3>"
+                   f"<div class='scroll'><table><tr><th>Path pattern</th><th>Description</th></tr>"
+                   f"{input_rows}</table></div>") if input_rows else ""
+
+    return (f"<section id='files'><h2>Files</h2>"
+            f"<p class='note'>Every file created by this run, plus the source TIFFs it read. "
+            f"The web app only uses <code>results.json</code> and the <code>images/</code> PNGs; "
+            f"the fine scan CSV and phase JSONs are for the Python GUI and queue submission.</p>"
+            f"<h3>Run directory</h3>"
+            f"<p><code style='user-select:all;background:var(--surface-0);padding:4px 10px;"
+            f"border-radius:4px;font-size:.88rem;word-break:break-all'>{e(abs_path)}</code></p>"
+            f"<h3>Created files</h3>"
+            f"<div class='scroll'><table><tr><th style='text-align:left'>File</th>"
+            f"<th style='text-align:left'>Description</th></tr>{rows_html}</table></div>"
+            f"{input_block}</section>")
+
+
 def _phase_section(results: dict) -> str:
     e = html.escape
     am, vv = results.get("automap_methods", []) + results.get("llm_methods", []), results.get("vlm_variants", [])
@@ -866,7 +947,7 @@ def write_report(results: dict, out: pathlib.Path):
 <div class="meta">Run {e(results['run'])} · {e(results['created'])} · VLM/LLM model: {e(model)} ·
 AutoMap config: {e(pathlib.Path(results.get('automap_config', '')).name)}</div></header>
 <nav><a href="#prompts">Prompts &amp; model</a><a href="#counts">Detections</a><a href="#agreement">Box agreement</a><a href="#images">Detection viewer</a>
-<a href="#phase">Phase / material</a><a href="#reconcile">Level 3 agreement</a><a href="#calls">API calls &amp; cost</a><a href="#timing">Timing</a></nav>
+<a href="#phase">Phase / material</a><a href="#reconcile">Level 3 agreement</a><a href="#calls">API calls &amp; cost</a><a href="#timing">Timing</a><a href="#files">Files</a></nav>
 <main>
 {_cleanup_banner(results)}
 <section id="prompts"><h2>Detection prompts and model</h2>
@@ -963,6 +1044,8 @@ There is no model-input view here: these are all-element composites, not a per-m
 <p class="note">VLM wall time per call (calls run in parallel, so they overlap). AutoMap runs once per sample —
 see the Phase section for its total time.</p>
 <div class="scroll"><table>{head}{''.join(time_rows)}</table></div></section>
+
+{_files_section(out.parent, results)}
 </main>
 <div id="tip" role="tooltip"></div>
 <script type="application/json" id="data">{data_json.replace('</', '<\\/')}</script>

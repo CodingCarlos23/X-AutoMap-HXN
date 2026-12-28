@@ -23,7 +23,7 @@ APP      = pathlib.Path(__file__).resolve().parent
 REPO     = APP.parent.parent
 STATIC   = APP / "static"
 BENCH    = REPO / "benchmarks"
-CONFIGS  = BENCH / "configs"
+CONFIGS  = REPO / "configs"
 RUNS     = BENCH / "runs"
 
 # Make benchmark helpers importable
@@ -31,9 +31,11 @@ sys.path.insert(0, str(BENCH))
 # Make src/automap_hxn importable (queue, utils)
 sys.path.insert(0, str(REPO / "src"))
 
-# ── Queue state (in-memory, lives for the server process) ─────────────────────
+# ── Session state (in-memory, lives for the server process) ───────────────────
 import datetime as _dt
 QUEUE_HISTORY: list = []   # [{uid, label, cx_um, cy_um, submitted_at, status}]
+MANUAL_API_KEY: str  = ""  # user-entered key override (never written to disk)
+LAST_VLM_ERROR: str  = ""  # last VLM API error message, cleared on success
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -66,7 +68,7 @@ def _norm_box_px(box, img) -> list:
 # ── API handlers ──────────────────────────────────────────────────────────────
 
 def list_configs(query, body):
-    """GET /api/configs — list JSON configs in benchmarks/configs/ (recursive)"""
+    """GET /api/configs — list JSON configs in configs/ (recursive)"""
     if not CONFIGS.exists():
         return 200, {"ok": True, "configs": []}
     cfgs = []
@@ -90,7 +92,8 @@ def list_configs(query, body):
 def run_detection(query, body):
     """POST /api/run-detection  body: {config_path}
     Runs steps 1-2 (OpenCV detection + material library) via run_comparison.run().
-    Returns per-element box data + composite images as base64.
+    Returns combined base image, per-element normalized boxes, full region metadata,
+    original scan shape, and calibration params for client-side µm conversion.
     """
     if not body:
         return 400, {"ok": False, "error": "empty body"}
@@ -105,6 +108,26 @@ def run_detection(query, body):
     try:
         import run_comparison
         config = json.loads(cfg_file.read_text())
+
+        # Load calibration from automap_config if present
+        cal = {"mpp_x": 1.0, "mpp_y": 1.0, "true_origin_x": 0.0, "true_origin_y": 0.0}
+        ac_path_str = config.get("automap_config", "")
+        if ac_path_str:
+            for base in (REPO, cfg_file.parent):
+                ac_path = base / ac_path_str
+                if ac_path.exists():
+                    try:
+                        cp = json.loads(ac_path.read_text()).get("calibration_params", {})
+                        cal = {
+                            "mpp_x":         float(cp.get("microns_per_pixel_x", 1.0)),
+                            "mpp_y":         float(cp.get("microns_per_pixel_y", 1.0)),
+                            "true_origin_x": float(cp.get("true_origin_x", 0.0)),
+                            "true_origin_y": float(cp.get("true_origin_y", 0.0)),
+                        }
+                    except Exception:
+                        pass
+                    break
+
         print(f"[detection] running steps 1-2 from {cfg_file.name} …", flush=True)
         t0 = time.time()
         run_dir = run_comparison.run(config, cfg_file.resolve(), no_vlm=True)
@@ -113,9 +136,7 @@ def run_detection(query, body):
         results_path = run_dir / "results.json"
         results = json.loads(results_path.read_text())
 
-        # Build response: per-element images + library composite per sample
-        from opencv_vlm_cleanup import composite_rgb, upscale, draw_boxes
-        import cv2
+        from opencv_vlm_cleanup import composite_rgb, upscale
 
         OC = "opencv:simple:standard"
         samples_out = {}
@@ -123,7 +144,6 @@ def run_detection(query, body):
             elements = list(sd.get("elements", {}).keys())
             sample_dir = run_dir / s / "automap_opencv_simple_standard"
 
-            # Per-element: composite tinted to show just that element's boxes
             tiffs = []
             for el in elements:
                 ef = sd["elements"][el].get("file", "")
@@ -134,54 +154,115 @@ def run_detection(query, body):
             comp = composite_rgb(tiffs) if tiffs else None
             big  = upscale(comp) if comp is not None else None
 
-            el_images = {}
-            if big is not None:
-                for el in elements:
-                    el_boxes = sd["elements"][el].get("boxes", {}).get(OC, [])
-                    img = draw_boxes(big, el_boxes, (255, 255, 255), thick=1)
-                    el_images[el] = _img_to_b64(img)
+            # Base composite image (upscaled, no boxes) for client-side SVG overlay
+            base_image = _img_to_b64(big) if big is not None else None
 
-            # Library composite (all union regions)
-            library_img = None
+            # Colors used by composite_rgb / _build_composite (ELEM_COLORS_RGB, indexed by position)
+            _COMP_COLORS = [
+                (220,60,60),(60,200,60),(60,120,220),(230,200,50),(160,60,220),
+                (230,130,40),(50,210,210),(240,100,180),(100,220,80),(50,170,180),
+            ]
+            element_composite_colors = {
+                el: "#{:02x}{:02x}{:02x}".format(*_COMP_COLORS[i % len(_COMP_COLORS)])
+                for i, el in enumerate(elements)
+            }
+
+            # Per-element saved images (original TIFF, model input) for per-element view
+            img_dir = sample_dir / "images"
+            el_images: dict = {}
+            for el in elements:
+                el_images[el] = {}
+                for view, key in (("original", "original"), ("model_input", "input")):
+                    p = img_dir / f"{el}_{view}.png"
+                    if p.exists():
+                        el_images[el][key] = _b64_png(p)
+
+            # Per-element normalized boxes {x1,y1,x2,y2} — client draws colored SVG rects
+            element_boxes: dict = {}
+            total_boxes = 0
+            for el in elements:
+                el_boxes = sd["elements"][el].get("boxes", {}).get(OC, [])
+                element_boxes[el] = el_boxes
+                total_boxes += len(el_boxes)
+
+            # Phase/library regions with full metadata
             regs = sd.get("phase", {}).get("regions", {}).get(OC, [])
-            if big is not None and regs:
-                labels = [f"R{k}" for k in range(1, len(regs) + 1)]
-                lib_arr = draw_boxes(big, [r["box"] for r in regs], (255, 220, 0), labels)
-                library_img = _img_to_b64(lib_arr)
-            elif big is not None:
-                library_img = _img_to_b64(big)
-
-            # Count stats
-            total_boxes = sum(len(sd["elements"][e].get("boxes", {}).get(OC, [])) for e in elements)
             overlap_count = 0
-            if regs:
+            if regs and big is not None:
                 from opencv_vlm_cleanup import overlap_pairs
                 overlap_count = overlap_pairs([r["box"] for r in regs])
 
+            # Original TIFF shape [h, w] for client-side px↔µm conversion
+            orig_shape = [int(comp.shape[0]), int(comp.shape[1])] if comp is not None else [150, 150]
+
+            regions_out = [
+                {
+                    "label":      f"R{k + 1}",
+                    "box_norm":   r["box"],                     # {x1,y1,x2,y2} normalized
+                    "box":        _norm_box_px(r["box"], comp), # [x,y,w,h] original px for queue
+                    "elements":   r.get("elements", []),
+                    "material":   r.get("material", "no library match"),
+                    "confidence": str(r.get("confidence", "—")),
+                    "ratios":     r.get("ratios", {}),
+                }
+                for k, r in enumerate(regs)
+            ] if comp is not None else []
+
             samples_out[s] = {
-                "elements":       elements,
-                "element_images": el_images,
-                "library_image":  library_img,
+                "elements":                elements,
+                "base_image":              base_image,
+                "element_composite_colors": element_composite_colors,
+                "el_images":               el_images,
+                "element_boxes":           element_boxes,
                 "stats": {
                     "total_element_boxes": total_boxes,
                     "library_regions":     len(regs),
                     "overlap_pairs":       overlap_count,
                 },
-                # Region list for queue staging (box = [x, y, w, h] pixels in upscaled image)
-                "regions": [
-                    {
-                        "label":    f"R{k + 1}",
-                        "box":      _norm_box_px(r["box"], big),
-                        "elements": r.get("elements", []),
-                    }
-                    for k, r in enumerate(regs)
-                ] if big is not None else [],
+                "regions":     regions_out,
+                "shape":       orig_shape,   # [h, w]
+                "calibration": cal,
             }
+
+        # File manifest — key paths shown in the web UI
+        run_rel = str(run_dir.relative_to(REPO))
+        run_from_runs = run_dir.relative_to(RUNS)
+        manifest_files = []
+        for fname, desc in [
+            ("results.json", "Structured detection + phase results"),
+            ("index.html",   "Benchmark report (interactive viewer)"),
+        ]:
+            if (run_dir / fname).exists():
+                manifest_files.append({
+                    "path": f"{run_rel}/{fname}",
+                    "url":  f"/runs/{run_from_runs}/{fname}",
+                    "desc": desc,
+                })
+        for s_name in samples_out:
+            det_dir = run_dir / s_name / "automap_opencv_simple_standard" / "automap_opencv_simple_standard_det"
+            for csv_p in sorted(det_dir.glob("fine_scans_table*.csv")):
+                manifest_files.append({
+                    "path": str(csv_p.relative_to(REPO)),
+                    "url":  f"/runs/{run_from_runs}/{csv_p.relative_to(run_dir)}",
+                    "desc": f"Fine scan queue positions ({s_name})",
+                })
+            pd_p = det_dir / "phase_detections.json"
+            if pd_p.exists():
+                manifest_files.append({
+                    "path": str(pd_p.relative_to(REPO)),
+                    "url":  f"/runs/{run_from_runs}/{pd_p.relative_to(run_dir)}",
+                    "desc": f"Union clusters + material matches ({s_name})",
+                })
 
         return 200, {
             "ok":      True,
-            "run_dir": str(run_dir.relative_to(REPO)),
+            "run_dir": run_rel,
             "samples": samples_out,
+            "file_manifest": {
+                "run_dir_abs": str(run_dir.resolve()),
+                "report_url":  f"/runs/{run_from_runs}/index.html",
+                "files":       manifest_files,
+            },
         }
 
     except Exception as e:
@@ -207,26 +288,99 @@ def run_vlm_cleanup(query, body):
         return 404, {"ok": False, "error": f"Run dir not found: {run_dir_rel}"}
 
     try:
+        global LAST_VLM_ERROR
         from opencv_vlm_cleanup import cleanup_run
+        from automap_hxn import vlm_pipeline
+
+        # ── Key resolution ─────────────────────────────────────────────────────
+        # The GPG file has ANTHROPIC_API_KEY=sk-ant-<32-hex> (39 chars = AIFAPIM key with
+        # sk-ant- prefix). resolve_key() returns that immediately with the DEFAULT Anthropic
+        # URL → 401. We must parse GPG ourselves, detect the bad key, and set AIFAPIM vars
+        # so resolve_key takes the proxy path instead.
+        import subprocess
+        env_key = os.environ.get("ANTHROPIC_API_KEY", "")
+        print(f"[vlm-key] env ANTHROPIC_API_KEY: "
+              f"{'SET (' + str(len(env_key)) + ' chars)' if env_key else 'not set'}", flush=True)
+
+        if not MANUAL_API_KEY:
+            # Parse GPG directly to find AIFAPIM credentials
+            gpg_path = os.path.expanduser("~/.private_env.gpg")
+            if os.path.exists(gpg_path):
+                try:
+                    r = subprocess.run(
+                        ["gpg", "--quiet", "--batch", "--yes", "--decrypt", gpg_path],
+                        capture_output=True, text=True, timeout=15)
+                    if r.returncode == 0:
+                        gpg = {}
+                        for line in r.stdout.splitlines():
+                            line = line.strip().lstrip("export ")
+                            if "=" in line:
+                                k, v = line.split("=", 1)
+                                gpg[k.strip()] = v.strip().strip("\"'")
+                        a_key  = gpg.get("ANTHROPIC_API_KEY", "")
+                        ap_key = gpg.get("AIFAPIM_API_KEY", "")
+                        ap_host= gpg.get("AIFAPIM_HOST", "")
+                        print(f"[vlm-key] GPG → ANTHROPIC_API_KEY: {len(a_key)} chars, "
+                              f"AIFAPIM_HOST: {ap_host or 'not found'}", flush=True)
+
+                        if ap_key and ap_host:
+                            # Set AIFAPIM vars + clear ANTHROPIC_API_KEY so resolve_key
+                            # takes the proxy path and builds the correct proxy URL
+                            os.environ["AIFAPIM_API_KEY"] = ap_key
+                            os.environ["AIFAPIM_HOST"]    = ap_host
+                            os.environ.pop("ANTHROPIC_API_KEY", None)
+                            print(f"[vlm-key] ✓ Using NSLS-II proxy: {ap_host}", flush=True)
+                        elif a_key and len(a_key) > 60:
+                            # Real direct Anthropic key
+                            os.environ["ANTHROPIC_API_KEY"] = a_key
+                            print(f"[vlm-key] ✓ Using direct Anthropic key ({len(a_key)} chars)", flush=True)
+                        else:
+                            print(f"[vlm-key] ✗ GPG had no usable credentials", flush=True)
+                    else:
+                        print(f"[vlm-key] GPG failed (returncode={r.returncode}) — passphrase cached?", flush=True)
+                except Exception as gpe:
+                    print(f"[vlm-key] GPG error: {gpe}", flush=True)
+            else:
+                print(f"[vlm-key] no ~/.private_env.gpg found", flush=True)
+        else:
+            print(f"[vlm-key] using manual API key override", flush=True)
+        # ── End key resolution ─────────────────────────────────────────────────
+
         print(f"[vlm-cleanup] step 3 on {run_dir.name} dry_run={dry_run} …", flush=True)
         t0 = time.time()
-        results = cleanup_run(run_dir, dry_run=dry_run)
+        try:
+            results = cleanup_run(run_dir, dry_run=dry_run)
+        except SystemExit:
+            # cleanup_run calls sys.exit() when no key is found — catch so server stays alive
+            msg = ("No API key found after GPG lookup. "
+                   "Either load GPG key (eval \"$(gpg --quiet --batch --yes --decrypt ~/.private_env.gpg)\") "
+                   "or set a manual key in the Config tab.")
+            print(f"[vlm-cleanup] ERROR: {msg}", flush=True)
+            LAST_VLM_ERROR = msg
+            return 500, {"ok": False, "error": msg}
         print(f"[vlm-cleanup] done in {time.time()-t0:.1f}s", flush=True)
 
         samples_out = {}
+        any_error = ""
         for s, sd in results.get("samples", {}).items():
             vc = sd.get("vlm_cleanup", {})
+            if vc.get("error"):
+                any_error = vc["error"]
             # Read generated images
-            vlm_input_path = run_dir / s / "vlm_cleanup" / "vlm_input.png"
-            vlm_boxes_path = run_dir / s / "vlm_cleanup" / "3_vlm_boxes.png"
+            vlm_dir        = run_dir / s / "vlm_cleanup"
+            vlm_input_path = vlm_dir / "vlm_input.png"
+            vlm_boxes_path = vlm_dir / "3_vlm_boxes.png"
+            prompt_path    = vlm_dir / "prompt.txt"
             samples_out[s] = {
                 "vlm_input_image": _b64_png(vlm_input_path) if vlm_input_path.exists() else None,
                 "vlm_boxes_image": _b64_png(vlm_boxes_path) if vlm_boxes_path.exists() else None,
-                "boxes":   vc.get("boxes", []),
+                "boxes":   [{**b, "label": f"V{i+1}"} for i, b in enumerate(vc.get("boxes", []))],
                 "summary": vc.get("summary", ""),
                 "stats":   vc.get("stats", {}),
                 "error":   vc.get("error"),
+                "prompt":  prompt_path.read_text(encoding="utf-8") if prompt_path.exists() else None,
             }
+        LAST_VLM_ERROR = any_error   # "" on success, error string on failure
 
         return 200, {"ok": True, "run_dir": run_dir_rel, "samples": samples_out}
 
@@ -288,7 +442,7 @@ def queue_submit(query, body):
             }
         ac_path = pathlib.Path(ac_path_str)
         if not ac_path.is_absolute():
-            # Try repo-root-relative first (e.g. "benchmarks/configs/..."), then cfg-dir-relative
+            # Try repo-root-relative first (e.g. "configs/benchmark configs/..."), then cfg-dir-relative
             ac_path = REPO / ac_path_str
             if not ac_path.exists():
                 ac_path = cfg_file.parent / ac_path_str
@@ -591,11 +745,59 @@ def run_shape_detect(query, body):
         return 500, {"ok": False, "error": str(e)}
 
 
+def key_status(query, body):
+    """GET /api/key/status — resolve API key and return source + last error."""
+    global MANUAL_API_KEY, LAST_VLM_ERROR
+    source, warning = "none", ""
+    try:
+        from automap_hxn import vlm_pipeline
+        env_key = os.environ.get("ANTHROPIC_API_KEY", "")
+        if MANUAL_API_KEY:
+            source = "manual override"
+        elif env_key:
+            if len(env_key) < 60:
+                source = "env (looks invalid — too short)"
+                warning = f"ANTHROPIC_API_KEY is only {len(env_key)} chars; real keys are 100+. GPG/proxy may have better key."
+            else:
+                source = "env/gpg"
+        else:
+            # Try resolving without env to show what GPG/proxy gives
+            key, a_url, _ = vlm_pipeline.resolve_key("anthropic")
+            if key:
+                source = "gpg/proxy" + (" (proxy)" if "nsls2" in a_url or "hermes" in a_url else "")
+            else:
+                source = "none"
+    except Exception as e:
+        source = "error"; warning = str(e)[:80]
+    return 200, {"ok": True, "source": source, "warning": warning,
+                 "last_error": LAST_VLM_ERROR, "manual_set": bool(MANUAL_API_KEY)}
+
+
+def key_set(query, body):
+    """POST /api/key/set  body: {key}  — store manual API key for this session."""
+    global MANUAL_API_KEY, LAST_VLM_ERROR
+    if not body:
+        return 400, {"ok": False, "error": "empty body"}
+    key = body.get("key", "").strip()
+    MANUAL_API_KEY = key
+    LAST_VLM_ERROR = ""   # reset error when key changes
+    if key:
+        os.environ["ANTHROPIC_API_KEY"] = key
+        print(f"[key] manual API key set ({key[:8]}…)", flush=True)
+    else:
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        print("[key] manual API key cleared", flush=True)
+    return 200, {"ok": True, "cleared": not bool(key)}
+
+
 ROUTES = {
     ("GET",  "/api/configs"):          list_configs,
     ("POST", "/api/run-detection"):    run_detection,
     ("POST", "/api/run-vlm-cleanup"):  run_vlm_cleanup,
     ("POST", "/api/shape-detect"):     run_shape_detect,
+    # API key management
+    ("GET",  "/api/key/status"):       key_status,
+    ("POST", "/api/key/set"):          key_set,
     # Queue server integration
     ("GET",  "/api/queue/status"):     queue_status,
     ("POST", "/api/queue/submit"):     queue_submit,
@@ -637,6 +839,26 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/api/"):
             return self._api("GET")
+        # Serve benchmark report files from benchmarks/runs/
+        if self.path.startswith("/runs/"):
+            rel = self.path[6:].lstrip("/").split("?")[0]
+            try:
+                p = (RUNS / rel).resolve()
+                if not str(p).startswith(str(RUNS.resolve())):
+                    return self._json(403, {"error": "forbidden"})
+                if p.is_file():
+                    import mimetypes
+                    mime, _ = mimetypes.guess_type(str(p))
+                    data = p.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime or "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+            except Exception:
+                pass
+            return self._json(404, {"error": "not found"})
         super().do_GET()
 
     def do_POST(self):

@@ -228,9 +228,15 @@ def resolve_key(provider: str, gpg_candidates: "list[str] | None" = None) -> "tu
     anthropic_url = ANTHROPIC_API_URL
     openai_url = OPENAI_API_URL
 
+    # Real Anthropic keys are 100+ chars (sk-ant-api03-…).
+    # Keys < 60 chars stored as ANTHROPIC_API_KEY are likely the NSLS-II proxy
+    # key accidentally prefixed with "sk-ant-" — skip them so the AIFAPIM path runs.
+    def _key_ok(k: str) -> bool:
+        return bool(k) and len(k) > 60
+
     # 1. Direct env var
     val = os.environ.get(env_var, "").strip()
-    if val:
+    if _key_ok(val):
         return val, anthropic_url, openai_url
 
     # 2. GPG-encrypted env file
@@ -247,8 +253,8 @@ def resolve_key(provider: str, gpg_candidates: "list[str] | None" = None) -> "tu
                 continue
             env = parse_env_lines(result.stdout)
 
-            # Standard key
-            if env_var in env and env[env_var]:
+            # Standard key (must be long enough to be a real Anthropic key)
+            if _key_ok(env.get(env_var, "")):
                 return env[env_var], anthropic_url, openai_url
 
             # AIFAPIM proxy fallback (BNL NSLS-II)

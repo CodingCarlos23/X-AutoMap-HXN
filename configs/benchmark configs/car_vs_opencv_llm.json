@@ -2,7 +2,7 @@
   "run_name": "car_vs_opencv_llm",
   "sample_dir": "benchmarks/test_samples/10 Samples",
   "elements": [],
-  "automap_config": "benchmarks/configs/live_scan_demo_2by2_3groups_intensity_filter.json",
+  "automap_config": "configs/benchmark configs/live_scan_demo_2by2_3groups_intensity_filter.json",
   "automap_raw": false,
   "stardist": {
     "enabled": false,

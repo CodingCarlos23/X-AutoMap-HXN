@@ -2,11 +2,69 @@
 
 const $ = id => document.getElementById(id);
 
+// Element colors — matches benchmark report ELC palette (looks good on dark tooltip bg and SVG)
 const ELEMENT_COLORS = {
-  Fe: '#ff5a4d', Ca: '#46d96b', S: '#4da3ff', Ti: '#ffd84d', K: '#d36bff', Si: '#4de3e3',
-  Al: '#ff9040', Ba: '#b8e840', Cl: '#ff40b8', Cr: '#40e8b8', Mg: '#ffa0c8',
-  Mn: '#c040ff', Ni: '#40b0ff', P: '#e8c040', Zn: '#d44080', Cu: '#40d4a0',
+  Al: '#64b5f6', Ar: '#b0bec5', Ba: '#ffcc80', Ca: '#81c784', Cl: '#4dd0e1',
+  Co: '#f06292', Cr: '#9fa8da', Cu: '#ffab40', Fe: '#ff7043', K:  '#ce93d8',
+  Mg: '#c5e1a5', Mn: '#f48fb1', Na: '#80deea', Ni: '#80cbc4', P:  '#fff59d',
+  Pb: '#90a4ae', S:  '#ffd740', Si: '#d7b899', Ti: '#ef9a9a', Zn: '#b39ddb',
 };
+const EL_FB = ['#a5d6a7','#ffe082','#90caf9','#f8bbd0','#bcaaa4','#e6ee9c'];
+function elColor(el) {
+  return ELEMENT_COLORS[el] ||
+    EL_FB[[...el].reduce((s, c) => s + c.charCodeAt(0), 0) % EL_FB.length];
+}
+function elSpan(el) { return `<span class="el" style="color:${elColor(el)}">${el}</span>`; }
+
+/* ── tooltip helpers (benchmark report style) ── */
+const TIP_WARN_LIB = '⚠ Library matches are hypotheses — verify with XRD/XANES.';
+function tHead(h)       { return `<div class="t-head">${h}</div>`; }
+function tRow(lbl, val) { return `<div class="t-row"><span class="t-lbl">${lbl}</span> ${val}</div>`; }
+function tDim(s)        { return `<span class="t-dim">${s}</span>`; }
+function tWarnLib()     { return `<div class="t-warn">${TIP_WARN_LIB}</div>`; }
+function tLoc(box, shape) {
+  const [h, w] = shape;
+  const x1 = (box.x1*w).toFixed(0), x2 = (box.x2*w).toFixed(0);
+  const y1 = (box.y1*h).toFixed(0), y2 = (box.y2*h).toFixed(0);
+  const cx = ((box.x1+box.x2)*w/2).toFixed(0), cy = ((box.y1+box.y2)*h/2).toFixed(0);
+  const bw = ((box.x2-box.x1)*w).toFixed(0),    bh = ((box.y2-box.y1)*h).toFixed(0);
+  return `<div class="t-loc">x ${x1}–${x2}, y ${y1}–${y2} px</div>` +
+    `<div class="t-meta">center (${cx}, ${cy}) · ${bw}×${bh} px · image ${w}×${h}</div>`;
+}
+function tUm(box, shape, cal) {
+  const [h, w] = shape;
+  const mpp_x = cal.mpp_x||1, mpp_y = cal.mpp_y||1;
+  const ox = cal.true_origin_x||0, oy = cal.true_origin_y||0;
+  const cx_um = ((box.x1+box.x2)*w/2 - ox)*mpp_x, cy_um = ((box.y1+box.y2)*h/2 - oy)*mpp_y;
+  const wu = (box.x2-box.x1)*w*mpp_x, hu = (box.y2-box.y1)*h*mpp_y;
+  return tRow('µm center:', `${cx_um.toFixed(2)}, ${cy_um.toFixed(2)} µm`) +
+         tRow('µm size:',   `${wu.toFixed(2)} × ${hu.toFixed(2)} µm`);
+}
+function matTipHTML(r, shape) {
+  const ratios = Object.entries(r.ratios || {}).sort((a, b) => b[1]-a[1])
+    .map(([el, pct]) => `${elSpan(el)} ${pct.toFixed(1)}%`).join(', ');
+  const matLine = r.material === 'no library match'
+    ? tRow('Library:', tDim('no library match'))
+    : tRow('Library match:', `${r.material} ${tDim('('+r.confidence+')')}`);
+  return tHead(`${r.label} · ${r.id || r.label}`) +
+    tLoc(r.box_norm, shape) + tWarnLib() +
+    tRow('Elements:', (r.elements||[]).map(elSpan).join(', ')) +
+    matLine + (ratios ? tRow('Ratios:', ratios) : '');
+}
+function positionTip(e) {
+  const tt = $('detect-tooltip');
+  if (tt.hidden) return;
+  const rr = tt.getBoundingClientRect();
+  tt.style.left = Math.min(e.clientX+14, innerWidth  - rr.width  - 8) + 'px';
+  tt.style.top  = Math.min(e.clientY+14, innerHeight - rr.height - 8) + 'px';
+}
+function showTip(html, e) {
+  const tt = $('detect-tooltip');
+  tt.innerHTML = html;
+  tt.hidden = false;
+  positionTip(e);
+}
+function hideTip() { $('detect-tooltip').hidden = true; }
 
 const SHAPE_COLORS = {
   circle:    '#2a94d6',
@@ -26,7 +84,13 @@ const A = {
   samples: {},
   vlmSamples: {},
   currentSample: null,
-  currentElement: null,
+  hiddenElements:   new Set(),
+  detectView:       'composite',  // 'composite' | 'element'
+  detectElView:     'original',   // 'original' | 'input'
+  selectedElement:  null,
+  showDetectBoxes:  true,
+  showMatBoxes:     true,
+  showTooltips:     true,
   // shape detector
   shapeFileB64: null,
   shapeFileName: 'shapes',
@@ -81,6 +145,7 @@ async function loadConfigs() {
 }
 
 $('config-select').addEventListener('change', e => {
+  $('run-files-info').hidden = true;
   const path = e.target.value;
   A.selectedConfig = A.configs.find(c => c.path === path) || null;
   if (A.selectedConfig) {
@@ -117,11 +182,29 @@ $('btn-detect').addEventListener('click', async () => {
   }
   A.runDir = res.run_dir; A.samples = res.samples || {};
   A.currentSample = Object.keys(A.samples)[0] || null;
+  A.hiddenElements.clear();
+  A.selectedElement = null;
   $('run-progress-fill').style.width = '60%';
   $('run-progress-label').textContent = 'Steps 1-2 done. Ready for VLM cleanup.';
   $('run-status').textContent = `Done — ${Object.keys(A.samples).length} sample(s)`;
   $('btn-vlm').disabled = false;
   renderDetections(); renderMaterial();
+
+  // Compact file listing under the run buttons
+  if (res.file_manifest) {
+    const fm = res.file_manifest;
+    const rows = (fm.files || []).map(f => {
+      const link = f.url
+        ? `<a href="${f.url}" target="_blank">${f.path}</a>`
+        : `<span class="fi-path">${f.path}</span>`;
+      return `<div class="fi-row">${link}<span class="fi-desc">— ${f.desc}</span></div>`;
+    }).join('');
+    $('run-files-info').innerHTML =
+      `<div style="margin-bottom:4px"><span class="mut" style="font-size:11px">Saved to </span>` +
+      `<span class="fi-dir">${fm.run_dir_abs}</span></div>` + rows;
+    $('run-files-info').hidden = false;
+  }
+
   toast('Detection complete. Switch to Detections or Material tab.');
 });
 
@@ -146,31 +229,197 @@ $('btn-vlm').addEventListener('click', async () => {
   $('run-progress-label').textContent = 'All steps complete.';
   $('run-status').textContent = 'All done.';
   renderVlmCleanup();
+  refreshKeyStatus();   // update key status to show any new error
   toast('VLM cleanup complete. Switch to VLM Cleanup tab.');
 });
 
-/* ── Render: Detections tab ── */
+/* ══════════════════════════════════════════════════════════════
+   Detection tab — combined SVG overlay, colored by element
+   ══════════════════════════════════════════════════════════════ */
+
+function _detectImgSrc(sample) {
+  if (A.detectView === 'composite') return sample.base_image;
+  const el = A.selectedElement || sample.elements?.[0];
+  const imgs = sample.el_images?.[el] || {};
+  return (A.detectElView === 'input' ? imgs.input : null) || imgs.original || sample.base_image;
+}
+
+function _detectBoxColor(sample, el) {
+  // Composite mode: match the actual color in the composite image
+  // Per-element mode: use benchmark palette on grayscale background
+  return A.detectView === 'composite'
+    ? (sample.element_composite_colors?.[el] || elColor(el))
+    : elColor(el);
+}
+
 function renderDetections() {
   const sample = A.samples[A.currentSample];
   if (!sample) return;
+
+  // Show/hide model-input toggle
+  $('detect-el-view-ctl').hidden = A.detectView !== 'element';
+
+  // File origin label next to heading
+  if (A.runDir && sample) {
+    const sName  = A.currentSample || Object.keys(A.samples)[0] || 'automap_0';
+    const base   = `${A.runDir}/${sName}/automap_opencv_simple_standard`;
+    const el     = A.selectedElement || sample.elements?.[0] || '?';
+    const src    = A.detectView === 'element'
+      ? `${base}/images/${el}_${A.detectElView}.png`
+      : `${base}/images/materials_composite.png · ${A.runDir}/results.json`;
+    $('detect-file-info').textContent = src;
+  }
+
+  // Element legend
   const ul = $('element-list');
   ul.replaceChildren();
   for (const el of (sample.elements || [])) {
-    const li = document.createElement('li');
-    li.innerHTML = `<i class="dot" style="background:${ELEMENT_COLORS[el] || '#999'}"></i>${el}`;
-    if (el === A.currentElement) li.classList.add('sel');
-    li.onclick = () => { A.currentElement = el; renderDetections(); };
+    const count = (sample.element_boxes?.[el] || []).length;
+    const li    = document.createElement('li');
+    const on    = A.detectView === 'composite'
+                  ? !A.hiddenElements.has(el)
+                  : el === (A.selectedElement || sample.elements?.[0]);
+    if (on) li.classList.add('sel');
+    li.innerHTML =
+      `<i class="dot" style="background:${_detectBoxColor(sample, el)}"></i>` +
+      `<span>${el}</span>` +
+      `<span class="mut" style="font-size:11px;margin-left:auto">${count}</span>`;
+    li.onclick = () => {
+      if (A.detectView === 'composite') {
+        if (A.hiddenElements.has(el)) A.hiddenElements.delete(el); else A.hiddenElements.add(el);
+        renderDetections();
+      } else {
+        A.selectedElement = el;
+        renderDetections();
+      }
+    };
     ul.append(li);
   }
-  if (!A.currentElement && sample.elements?.length) A.currentElement = sample.elements[0];
-  const imgData = sample.element_images?.[A.currentElement];
-  if (imgData) { $('detect-img').src = imgData; $('detect-viewer').hidden = false; }
-  $('detect-el-label').textContent = A.currentElement ? `— ${A.currentElement}` : '';
+
+  // Stats
   const st = sample.stats || {};
   $('detect-stats').hidden = false;
   $('detect-stats').innerHTML =
-    `<div class="stat-box"><b>${st.total_element_boxes ?? '—'}</b><span>total boxes</span></div>`;
+    `<div class="stat-box"><b>${st.total_element_boxes ?? '—'}</b><span>total boxes</span></div>` +
+    `<div class="stat-box"><b>${st.library_regions ?? '—'}</b><span>R-regions</span></div>`;
+
+  // Load image
+  const src = _detectImgSrc(sample);
+  if (src) {
+    const img = $('detect-img');
+    const load = () => {
+      $('detect-placeholder').hidden = true;
+      $('detect-stage').hidden = false;
+      fitDetectStage();
+      renderDetectionSVG();
+    };
+    if (img.src !== src) { img.onload = load; img.src = src; }
+    else if (img.complete) load();
+  }
 }
+
+function renderDetectionSVG() {
+  const sample = A.samples[A.currentSample];
+  if (!sample) return;
+  const svg = $('detect-svg');
+  svg.replaceChildren();
+  if (!A.showDetectBoxes) return;
+
+  const shape  = sample.shape || [150, 150];
+  const orig_h = shape[0], orig_w = shape[1];
+  svg.setAttribute('viewBox', `0 0 ${orig_w} ${orig_h}`);
+
+  // In per-element mode show only the selected element; composite shows all non-hidden
+  const activeEl = A.detectView === 'element' ? (A.selectedElement || sample.elements?.[0]) : null;
+
+  for (const [el, boxes] of Object.entries(sample.element_boxes || {})) {
+    if (A.detectView === 'element' && el !== activeEl) continue;
+    if (A.detectView === 'composite' && A.hiddenElements.has(el)) continue;
+    const color = _detectBoxColor(sample, el);
+    boxes.forEach((box, idx) => {
+      const x = box.x1 * orig_w, y = box.y1 * orig_h;
+      const w = (box.x2 - box.x1) * orig_w, h = (box.y2 - box.y1) * orig_h;
+      const rect = svgEl('rect', {
+        x: x.toFixed(2), y: y.toFixed(2),
+        width:  Math.max(0.5, w).toFixed(2),
+        height: Math.max(0.5, h).toFixed(2),
+        stroke: color, 'stroke-width': '1.5',
+        'vector-effect': 'non-scaling-stroke',
+        fill: 'transparent',
+      });
+      rect.addEventListener('mouseenter', (e) => {
+        rect.setAttribute('fill', color + '28');
+        if (A.showTooltips) {
+          const html =
+            tHead(`${el} · box #${idx + 1} of ${boxes.length}`) +
+            tLoc(box, shape) +
+            tRow('Element:', elSpan(el)) +
+            tUm(box, shape, sample.calibration || {});
+          showTip(html, e);
+        }
+      });
+      rect.addEventListener('mouseleave', () => {
+        rect.setAttribute('fill', 'transparent');
+        hideTip();
+      });
+      svg.append(rect);
+    });
+  }
+}
+
+function fitDetectStage() {
+  const scroll = document.querySelector('.detect-stage-scroll');
+  const stage  = $('detect-stage');
+  const img    = $('detect-img');
+  if (!img.naturalWidth || stage.hidden) return;
+  if (!scroll || scroll.clientHeight === 0) return;   // tab not yet visible
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const scale = Math.min((scroll.clientWidth - 4) / W, (scroll.clientHeight - 4) / H);
+  stage.style.width  = Math.round(W * scale) + 'px';
+  stage.style.height = Math.round(H * scale) + 'px';
+}
+
+$('detect-svg').addEventListener('mousemove', positionTip);
+$('material-svg').addEventListener('mousemove', positionTip);
+
+/* ── Boxes / tooltips toggle buttons ── */
+function wireToggle(ctlId, onFn, offFn) {
+  document.querySelectorAll(`#${ctlId} .seg`).forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll(`#${ctlId} .seg`).forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      (btn.dataset.val === 'on' ? onFn : offFn)();
+    });
+  });
+}
+function wireSeg(id, fn) {
+  document.querySelectorAll(`#${id} .seg`).forEach(btn =>
+    btn.addEventListener('click', () => {
+      document.querySelectorAll(`#${id} .seg`).forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      fn(btn.dataset.val);
+    }));
+}
+wireSeg('detect-view-ctl', val => {
+  A.detectView = val;
+  if (val === 'element' && !A.selectedElement) {
+    A.selectedElement = A.samples[A.currentSample]?.elements?.[0] || null;
+  }
+  renderDetections();
+});
+wireSeg('detect-el-view-ctl', val => { A.detectElView = val; renderDetections(); });
+wireToggle('detect-boxes-ctl',
+  () => { A.showDetectBoxes = true;  renderDetectionSVG(); },
+  () => { A.showDetectBoxes = false; renderDetectionSVG(); hideTip(); });
+wireToggle('detect-tips-ctl',
+  () => { A.showTooltips = true; },
+  () => { A.showTooltips = false; hideTip(); });
+wireToggle('mat-boxes-ctl',
+  () => { A.showMatBoxes = true;  renderMaterialSVG(); },
+  () => { A.showMatBoxes = false; renderMaterialSVG(); hideTip(); });
+wireToggle('mat-tips-ctl',
+  () => { A.showTooltips = true; },
+  () => { A.showTooltips = false; hideTip(); });
 
 /* renderMaterial and renderVlmCleanup are defined in the Queue section below
    (they handle both normal + queue mode in one place) */
@@ -335,7 +584,10 @@ function fitStage() {
 }
 
 window.addEventListener('resize', () => {
-  if (!$('shape-stage').hidden) fitStage();
+  if (!$('shape-stage').hidden)   fitStage();
+  if (!$('detect-stage').hidden)  fitDetectStage();
+  if (!$('mat-stage').hidden)     fitMatStage();
+  if (!$('vlm-stage').hidden)     fitVlmStage();
 });
 
 /* ── SVG rendering (feedback GUI pattern: img + absolute SVG overlay) ── */
@@ -561,8 +813,6 @@ function enterMode(mode) {
   A.mode = mode;
 
   $('btn-queue-tab').hidden = mode !== 'queue';
-  $('material-stage-panel').hidden = true;
-  $('vlm-stage-panel').hidden = true;
 
   if (mode === 'automap' || mode === 'queue') {
     $('topbar-title').textContent    = mode === 'queue' ? 'AutoMap + Queue' : 'AutoMap Web';
@@ -589,9 +839,14 @@ function showAutomapTab(name) {
   ['config','detections','material','vlm'].forEach(t => $('tab-' + t).hidden = t !== name);
   $('tab-queue').hidden = name !== 'queue';
 
-  // Stage panels only in queue mode
-  $('material-stage-panel').hidden = !(A.mode === 'queue' && name === 'material');
-  $('vlm-stage-panel').hidden      = !(A.mode === 'queue' && name === 'vlm');
+  // Re-fit stages now that the tab is visible (they may have been sized while hidden)
+  if (name === 'detections') {
+    if (!$('detect-stage').hidden) { fitDetectStage(); renderDetectionSVG(); }
+  } else if (name === 'material') {
+    if (!$('mat-stage').hidden) { fitMatStage(); renderMaterialSVG(); }
+  } else if (name === 'vlm') {
+    if (!$('vlm-stage').hidden) { fitVlmStage(); renderVlmSVG(); }
+  }
 
   // Start/stop queue polling
   if (name === 'queue') startQueuePoll(); else stopQueuePoll();
@@ -601,120 +856,29 @@ function goHome() {
   $('home-screen').hidden = false;
   $('topbar').hidden = true;
   stopQueuePoll();
-  ['tab-config','tab-detections','tab-material','tab-vlm','tab-queue','tab-shape',
-   'material-stage-panel','vlm-stage-panel'].forEach(id => $(id).hidden = true);
+  ['tab-config','tab-detections','tab-material','tab-vlm','tab-queue','tab-shape']
+    .forEach(id => $(id).hidden = true);
 }
 $('btn-home').addEventListener('click', goHome);
 
-/* ── Material stage panel ── */
+/* ── Queue staging helpers (shared by material card clicks and VLM card clicks) ── */
 
-function renderMaterialStagePanel() {
-  const sample = A.samples[A.currentSample];
-  if (!sample) return;
-  const regions = sample.regions || [];
-  const list    = $('material-stage-list');
-  list.replaceChildren();
-  $('btn-stage-material').disabled = regions.length === 0;
-
-  if (!regions.length) {
-    list.innerHTML = '<p class="mut" style="font-size:13px">No R-regions found — run detection first.</p>';
-    return;
-  }
-  regions.forEach((r, i) => {
-    const alreadyStaged = Q.staged.some(s => s.label === r.label && s.source === 'material');
-    const row = document.createElement('div');
-    row.className = 'stage-region-row';
-    row.innerHTML =
-      `<input type="checkbox" id="mr-${i}" data-idx="${i}" ${alreadyStaged ? 'checked' : ''}>` +
-      `<label for="mr-${i}">${r.label}</label>` +
-      `<span class="mut" style="font-size:12px">${r.box[2]}×${r.box[3]} px</span>` +
-      (r.elements?.length ? `<span class="mut" style="font-size:12px">${r.elements.join(' + ')}</span>` : '');
-    list.append(row);
-  });
+function _stageFromBox(r, source) {
+  const [x, y, w, h] = r.box;
+  Q.staged.push({ label: r.label, cx_px: x + w / 2, cy_px: y + h / 2,
+                  w_px: w, h_px: h, source, elements: r.elements || [] });
 }
 
-$('btn-stage-all-material').addEventListener('click', () => {
-  document.querySelectorAll('#material-stage-list input[type=checkbox]').forEach(cb => cb.checked = true);
-});
-$('btn-stage-none-material').addEventListener('click', () => {
-  document.querySelectorAll('#material-stage-list input[type=checkbox]').forEach(cb => cb.checked = false);
-});
-
-$('btn-stage-material').addEventListener('click', () => {
-  const sample  = A.samples[A.currentSample];
-  if (!sample) return;
-  const regions = sample.regions || [];
-  Q.staged = Q.staged.filter(s => s.source !== 'material');
-
-  document.querySelectorAll('#material-stage-list input[type=checkbox]').forEach(cb => {
-    if (!cb.checked) return;
-    const r = regions[parseInt(cb.dataset.idx, 10)];
-    if (!r) return;
-    const [x, y, w, h] = r.box;
-    Q.staged.push({ label: r.label, cx_px: x + w / 2, cy_px: y + h / 2,
-                    w_px: w, h_px: h, source: 'material', elements: r.elements || [] });
-  });
-
-  renderStagedList();
-  toast(`${Q.staged.length} region(s) staged. Go to Queue tab to send.`);
-});
-
-/* ── VLM stage panel ── */
-
-function renderVlmStagePanel() {
-  const sample = A.vlmSamples[A.currentSample];
-  if (!sample) return;
-  const boxes = sample.boxes || [];
-  const list  = $('vlm-stage-list');
-  list.replaceChildren();
-  $('btn-stage-vlm').disabled = boxes.length === 0;
-
-  if (!boxes.length) {
-    list.innerHTML = '<p class="mut" style="font-size:13px">No VLM boxes — run VLM cleanup first.</p>';
-    return;
-  }
-  boxes.forEach((b, i) => {
-    // boxes may be {x1,y1,x2,y2} or [x1,y1,x2,y2]
-    const [x1, y1, x2, y2] = Array.isArray(b) ? b : [b.x1, b.y1, b.x2, b.y2];
-    const lbl = b.label || `V${i + 1}`;
-    const alreadyStaged = Q.staged.some(s => s.label === lbl && s.source === 'vlm');
-    const row = document.createElement('div');
-    row.className = 'stage-region-row';
-    row.innerHTML =
-      `<input type="checkbox" id="vr-${i}" data-idx="${i}" ${alreadyStaged ? 'checked' : ''}>` +
-      `<label for="vr-${i}">${lbl}</label>` +
-      `<span class="mut" style="font-size:12px">${Math.round(x2-x1)}×${Math.round(y2-y1)} px</span>`;
-    list.append(row);
-  });
+function _stageFromVlmBox(b, source) {
+  const bx     = b.box || b;   // coords are nested under b.box
+  const shape  = A.samples[A.currentSample]?.shape || [150, 150];
+  const orig_h = shape[0], orig_w = shape[1];
+  const cx_px  = (bx.x1 + bx.x2) / 2 * orig_w;
+  const cy_px  = (bx.y1 + bx.y2) / 2 * orig_h;
+  const w_px   = (bx.x2 - bx.x1) * orig_w;
+  const h_px   = (bx.y2 - bx.y1) * orig_h;
+  Q.staged.push({ label: b.label, cx_px, cy_px, w_px, h_px, source, elements: b.elements || [] });
 }
-
-$('btn-stage-all-vlm').addEventListener('click', () => {
-  document.querySelectorAll('#vlm-stage-list input[type=checkbox]').forEach(cb => cb.checked = true);
-});
-$('btn-stage-none-vlm').addEventListener('click', () => {
-  document.querySelectorAll('#vlm-stage-list input[type=checkbox]').forEach(cb => cb.checked = false);
-});
-
-$('btn-stage-vlm').addEventListener('click', () => {
-  const sample = A.vlmSamples[A.currentSample];
-  if (!sample) return;
-  const boxes  = sample.boxes || [];
-  Q.staged = Q.staged.filter(s => s.source !== 'vlm');
-
-  document.querySelectorAll('#vlm-stage-list input[type=checkbox]').forEach(cb => {
-    if (!cb.checked) return;
-    const b = boxes[parseInt(cb.dataset.idx, 10)];
-    if (!b) return;
-    const [x1, y1, x2, y2] = Array.isArray(b) ? b : [b.x1, b.y1, b.x2, b.y2];
-    const w = x2 - x1, h = y2 - y1;
-    const lbl = b.label || `V${parseInt(cb.dataset.idx, 10) + 1}`;
-    Q.staged.push({ label: lbl, cx_px: x1 + w / 2, cy_px: y1 + h / 2,
-                    w_px: w, h_px: h, source: 'vlm', elements: [] });
-  });
-
-  renderStagedList();
-  toast(`${Q.staged.length} region(s) staged (VLM). Go to Queue tab to send.`);
-});
 
 /* ── Render staged list ── */
 
@@ -730,7 +894,7 @@ function renderStagedList() {
   list.replaceChildren();
   Q.staged.forEach((s, i) => {
     const srcBadge = s.source === 'vlm'
-      ? '<span style="font-size:10.5px;background:#e8f5e9;color:var(--good);padding:1px 5px;border-radius:3px">VLM</span>'
+      ? '<span style="font-size:10.5px;background:var(--vlm-red-bg);color:var(--vlm-red);padding:1px 5px;border-radius:3px">VLM</span>'
       : '<span style="font-size:10.5px;background:var(--blue-5);color:var(--blue-60);padding:1px 5px;border-radius:3px">Mat</span>';
     const row = document.createElement('div');
     row.className = 'staged-row';
@@ -846,8 +1010,8 @@ function renderQueueHistory() {
     tr.innerHTML =
       `<td>${i + 1}</td>` +
       `<td style="font-weight:600">${item.label}</td>` +
-      `<td style="font-size:11.5px;background:${item.source==='vlm'?'var(--good-bg)':'var(--blue-5)'};
-          color:${item.source==='vlm'?'var(--good)':'var(--blue-60)'};padding:2px 7px;border-radius:3px;
+      `<td style="font-size:11.5px;background:${item.source==='vlm'?'var(--vlm-red-bg)':'var(--blue-5)'};
+          color:${item.source==='vlm'?'var(--vlm-red)':'var(--blue-60)'};padding:2px 7px;border-radius:3px;
           white-space:nowrap">${item.source || '—'}</td>` +
       `<td class="mut" style="font-size:11.5px;white-space:nowrap">${item.submitted_at?.slice(11, 19) || '—'}</td>` +
       `<td class="mut" style="font-size:12px">${item.cx_um != null ? item.cx_um.toFixed(2) : '—'}</td>` +
@@ -880,22 +1044,238 @@ function stopQueuePoll() {
 
 /* ── renderMaterial / renderVlmCleanup (handles both normal + queue mode) ── */
 
+/* ══════════════════════════════════════════════════════════════
+   Material tab — SVG-overlaid composite + region info cards
+   ══════════════════════════════════════════════════════════════ */
+
+/* Build a compact file-location block for the sidebar */
+function fileLocBlock(dir, entries) {
+  const rows = entries.map(e =>
+    `<div class="file-loc-entry">` +
+    `<span class="file-loc-name">${e.name}</span>` +
+    `<span class="file-loc-desc">${e.desc}</span>` +
+    `</div>`
+  ).join('');
+  return `<div class="file-loc-block"><div class="file-loc-dir">${dir}</div>${rows}</div>`;
+}
+
 function renderMaterial() {
   const sample = A.samples[A.currentSample];
   if (!sample) return;
-  if (sample.library_image) $('material-img').src = sample.library_image;
+
+  // Load composite (same base_image as detection tab)
+  if (sample.base_image) {
+    const img = $('material-img');
+    img.onload = () => {
+      $('mat-placeholder').hidden = true;
+      $('mat-stage').hidden = false;
+      fitMatStage();
+      renderMaterialSVG();
+    };
+    if (img.src !== sample.base_image) {
+      img.src = sample.base_image;
+    } else if (img.complete) {
+      $('mat-placeholder').hidden = true;
+      $('mat-stage').hidden = false;
+      fitMatStage();
+      renderMaterialSVG();
+    }
+  }
+
+  // Stats
   const st = sample.stats || {};
   $('material-stats').hidden = false;
   $('material-stats').innerHTML =
     `<div class="stat-box"><b>${st.library_regions ?? '—'}</b><span>R-regions</span></div>` +
     `<div class="stat-box"><b>${st.overlap_pairs ?? '—'}</b><span>overlap pairs</span></div>`;
-  if (A.mode === 'queue') renderMaterialStagePanel();
+
+  // Detection file locations
+  if (A.runDir) {
+    const sName  = A.currentSample || Object.keys(A.samples)[0];
+    const n    = (sample.elements || []).length;
+    const base = `${A.runDir}/${sName}/automap_opencv_simple_standard`;
+    $('material-output-paths').innerHTML =
+      fileLocBlock(`${base}/images/`, [
+        { name: `[El]_original.png ×${n}`,    desc: 'raw normalized per-element TIFFs' },
+        { name: `[El]_model_input.png ×${n}`, desc: 'preprocessed (dilated) fed to OpenCV' },
+        { name: 'materials_composite.png',     desc: 'all-element composite (displayed above)' },
+      ]) +
+      fileLocBlock(`${base}/automap_opencv_simple_standard_det/`, [
+        { name: 'phase_detections.json',       desc: 'union regions + material matches' },
+        { name: 'MASTER_raw_detections.json',  desc: 'all raw blob positions' },
+        { name: 'fine_scans_table_*.csv',      desc: 'queue-ready scan positions' },
+      ]);
+    $('material-output-info').hidden = false;
+  }
+
+  renderRegionCards(sample.regions || []);
+}
+
+function renderMaterialSVG() {
+  const sample = A.samples[A.currentSample];
+  if (!sample) return;
+  const svg = $('material-svg');
+  svg.replaceChildren();
+  if (!A.showMatBoxes) return;
+
+  const shape  = sample.shape || [150, 150];
+  const orig_h = shape[0], orig_w = shape[1];
+  svg.setAttribute('viewBox', `0 0 ${orig_w} ${orig_h}`);
+
+  (sample.regions || []).forEach(r => {
+    const bn = r.box_norm;
+    if (!bn) return;
+    const x = bn.x1 * orig_w, y = bn.y1 * orig_h;
+    const w = (bn.x2 - bn.x1) * orig_w, h = (bn.y2 - bn.y1) * orig_h;
+    const isStaged = Q.staged.some(s => s.label === r.label && s.source === 'material');
+    const g = svgEl('g', {'data-label': r.label, style: 'cursor:pointer'});
+
+    const baseStroke = isStaged ? '#2e7d32' : '#00e5ff';
+    const baseFill   = isStaged ? 'rgba(46,125,50,.18)' : 'transparent';
+    const rect = svgEl('rect', {
+      x: x.toFixed(2), y: y.toFixed(2),
+      width: Math.max(0.5, w).toFixed(2), height: Math.max(0.5, h).toFixed(2),
+      stroke: baseStroke, 'stroke-width': '1.5',
+      'vector-effect': 'non-scaling-stroke', fill: baseFill,
+    });
+
+    const fs = Math.max(3, Math.min(10, h * 0.35));
+    const lbl = svgEl('text', {
+      x: (x + w / 2).toFixed(2), y: (y + h / 2).toFixed(2),
+      fill: baseStroke, 'font-size': fs.toFixed(1),
+      'text-anchor': 'middle', 'dominant-baseline': 'central',
+      'vector-effect': 'non-scaling-stroke',
+      style: 'font-weight:700;font-family:monospace;pointer-events:none',
+    });
+    lbl.textContent = r.label;
+
+    const setHL = (on) => {
+      if (isStaged) return;  // don't override green when staged
+      rect.setAttribute('fill',         on ? '#00e5ff22' : 'transparent');
+      rect.setAttribute('stroke-width', on ? '2.5' : '1.5');
+      document.querySelectorAll('.region-card').forEach(c =>
+        c.classList.toggle('hl', on && c.dataset.label === r.label));
+      if (on) document.querySelector(`.region-card[data-label="${r.label}"]`)
+                ?.scrollIntoView({ block: 'nearest' });
+    };
+    g.addEventListener('mouseenter', (e) => {
+      setHL(true);
+      if (A.showTooltips) showTip(matTipHTML(r, shape), e);
+    });
+    g.addEventListener('mouseleave', () => { setHL(false); hideTip(); });
+    g.append(rect, lbl);
+    svg.append(g);
+  });
+}
+
+function renderRegionCards(regions) {
+  const list = $('region-list');
+  if (!list) return;
+  $('region-list-count').textContent = regions.length ? `(${regions.length})` : '';
+  list.replaceChildren();
+
+  if (!regions.length) {
+    list.innerHTML = '<p class="mut" style="font-size:13px;margin:4px 0">No regions found.</p>';
+    return;
+  }
+
+  regions.forEach(r => {
+    const isSelected = Q.staged.some(s => s.label === r.label && s.source === 'material');
+    const card = document.createElement('div');
+    card.className   = 'region-card' + (isSelected ? ' region-selected' : '');
+    card.dataset.label = r.label;
+
+    const chips = (r.elements || []).map(el =>
+      `<span class="el-chip" style="background:${elColor(el)}">${el}</span>`
+    ).join('');
+
+    const confCls = r.confidence === 'high' ? 'conf-high'
+                  : r.confidence === 'low'  ? 'conf-low' : 'conf-none';
+    const confBadge = (r.confidence && r.confidence !== '—')
+      ? `<span class="conf-badge ${confCls}">${r.confidence}</span>` : '';
+
+    const ratioItems = Object.entries(r.ratios || {}).map(([el, pct]) => {
+      const color = elColor(el);
+      const barW  = Math.max(2, Math.round(pct * 0.5));
+      return `<span class="ratio-item">` +
+        `<span class="ratio-bar" style="background:${color};width:${barW}px"></span>` +
+        `<span style="color:${color};font-weight:600">${el}</span>` +
+        `<span class="mut">${pct.toFixed(1)}%</span></span>`;
+    }).join('');
+
+    const matLine = r.material === 'no library match'
+      ? `<div class="region-no-match">no library match</div>`
+      : `<div class="region-material">${r.material}</div>`;
+
+    card.innerHTML =
+      `<div class="region-card-top"><span class="region-label">${r.label}</span>${chips}${confBadge}</div>` +
+      matLine +
+      (ratioItems ? `<div class="region-ratios">${ratioItems}</div>` : '');
+
+    // Click toggles staged state
+    card.addEventListener('click', () => {
+      const idx = Q.staged.findIndex(s => s.label === r.label && s.source === 'material');
+      if (idx >= 0) Q.staged.splice(idx, 1);
+      else _stageFromBox(r, 'material');
+      renderRegionCards(regions);
+      renderMaterialSVG();
+      renderStagedList();
+    });
+
+    // Hover syncs with SVG (only when not selected)
+    const setHL = (on) => {
+      if (isSelected) return;
+      card.classList.toggle('hl', on);
+      document.querySelectorAll('#material-svg g').forEach(g => {
+        const mine = g.dataset.label === r.label;
+        g.querySelector('rect')?.setAttribute('fill',         (on && mine) ? '#00e5ff22' : 'transparent');
+        g.querySelector('rect')?.setAttribute('stroke-width', (on && mine) ? '2.5' : '1.5');
+      });
+    };
+    card.addEventListener('mouseenter', () => setHL(true));
+    card.addEventListener('mouseleave', () => setHL(false));
+    list.append(card);
+  });
+}
+
+function fitMatStage() {
+  const scroll = document.querySelector('.mat-stage-scroll');
+  const stage  = $('mat-stage');
+  const img    = $('material-img');
+  if (!img.naturalWidth || stage.hidden) return;
+  if (!scroll || scroll.clientHeight === 0) return;   // tab not yet visible
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const scale = Math.min((scroll.clientWidth - 4) / W, (scroll.clientHeight - 4) / H);
+  stage.style.width  = Math.round(W * scale) + 'px';
+  stage.style.height = Math.round(H * scale) + 'px';
 }
 
 function renderVlmCleanup() {
   const sample = A.vlmSamples[A.currentSample];
   if (!sample) return;
-  if (sample.vlm_boxes_image) $('vlm-img').src = sample.vlm_boxes_image;
+
+  // Use clean composite (no baked-in yellow boxes) as background; SVG draws the red result boxes
+  const imgSrc = A.samples[A.currentSample]?.base_image || sample.vlm_input_image;
+  if (imgSrc) {
+    const img = $('vlm-img');
+    const load = () => {
+      $('vlm-placeholder').hidden = true;
+      $('vlm-stage').hidden = false;
+      fitVlmStage();
+      renderVlmSVG();
+    };
+    if (img.src !== imgSrc) { img.onload = load; img.src = imgSrc; }
+    else if (img.complete) load();
+  }
+
+  // API error display
+  if (sample.error) {
+    $('vlm-error-msg').textContent = sample.error;
+    $('vlm-error-box').hidden = false;
+  } else {
+    $('vlm-error-box').hidden = true;
+  }
+
   if (sample.summary) $('vlm-summary').textContent = sample.summary;
   const st = sample.stats || {};
   $('vlm-stats').hidden = false;
@@ -904,8 +1284,256 @@ function renderVlmCleanup() {
     `<div class="stat-box"><b>${st.vlm_boxes ?? '—'}</b><span>boxes out</span></div>` +
     `<div class="stat-box"><b>${st.regions_merged ?? '—'}</b><span>regions merged</span></div>` +
     `<div class="stat-box"><b style="color:var(--good)">${st.overlap_pairs_library ?? '—'} → ${st.overlap_pairs_vlm ?? '—'}</b><span>overlap pairs</span></div>`;
-  if (A.mode === 'queue') renderVlmStagePanel();
+
+  // Prompt card
+  const promptCard = $('vlm-prompt-card');
+  if (sample.prompt) {
+    $('vlm-prompt-text').textContent = sample.prompt;
+    promptCard.hidden = false;
+    $('vlm-prompt-wrap').hidden = true;
+    $('btn-vlm-prompt').textContent = 'Show';
+  } else {
+    promptCard.hidden = true;
+  }
+
+  // VLM output file locations
+  if (A.runDir) {
+    const sName = A.currentSample || Object.keys(A.vlmSamples)[0];
+    const dir   = `${A.runDir}/${sName}/vlm_cleanup/`;
+    $('vlm-output-paths').innerHTML = fileLocBlock(dir, [
+      { name: 'vlm_input.png',   desc: 'composite image sent to Claude' },
+      { name: '3_vlm_boxes.png', desc: 'VLM-cleaned boxes on composite' },
+      { name: 'prompt.txt',      desc: 'full prompt + Claude response' },
+    ]);
+    $('vlm-output-info').hidden = false;
+  }
+
+  // VLM region cards
+  renderVlmRegionCards(sample.boxes || []);
+  $('vlm-regions-card').hidden = !(sample.boxes?.length > 0);
 }
+
+const VLM_RED = '#ff5a4d';
+
+function renderVlmSVG() {
+  const sample = A.vlmSamples[A.currentSample];
+  if (!sample) return;
+  const svg = $('vlm-svg');
+  svg.replaceChildren();
+
+  (sample.boxes || []).forEach((b) => {
+    const lbl      = b.label || 'V?';
+    const bx       = b.box || b;   // coords nested under b.box
+    const matName  = b.library?.[0]?.name || 'no library match';
+    const matConf  = b.library?.[0]?.confidence || '';
+    const isStaged = Q.staged.some(s => s.label === lbl && s.source === 'vlm');
+    const color    = isStaged ? '#2e7d32' : VLM_RED;
+    const fillCol  = isStaged ? 'rgba(46,125,50,.18)' : 'transparent';
+
+    const g = svgEl('g', {'data-label': lbl, style: 'cursor:pointer'});
+    const w = bx.x2 - bx.x1, h = bx.y2 - bx.y1;
+    const rect = svgEl('rect', {
+      x: bx.x1, y: bx.y1, width: Math.max(0.005, w), height: Math.max(0.005, h),
+      stroke: color, 'stroke-width': '1.5',
+      'vector-effect': 'non-scaling-stroke', fill: fillCol,
+    });
+    const lblEl = svgEl('text', {
+      x: bx.x1 + w / 2, y: bx.y1 + h / 2,
+      fill: color, 'font-size': '0.025',
+      'text-anchor': 'middle', 'dominant-baseline': 'central',
+      'vector-effect': 'non-scaling-stroke',
+      style: 'font-weight:700;font-family:monospace;pointer-events:none',
+    });
+    lblEl.textContent = lbl;
+
+    g.addEventListener('mouseenter', (e) => {
+      if (!isStaged) {
+        rect.setAttribute('fill', VLM_RED + '22');
+        rect.setAttribute('stroke-width', '2.5');
+      }
+      document.querySelectorAll('.vlm-card').forEach(c =>
+        c.classList.toggle('hl', c.dataset.label === lbl));
+      document.querySelector(`.vlm-card[data-label="${lbl}"]`)
+        ?.scrollIntoView({ block: 'nearest' });
+      if (A.showTooltips) {
+        const tipHtml = tHead(`${lbl} · VLM region`) +
+          tLoc(bx, A.samples[A.currentSample]?.shape || [150, 150]) +
+          tRow('Elements:', (b.elements||[]).map(elSpan).join(', ') || tDim('—')) +
+          (matName !== 'no library match'
+            ? tRow('Material:', `${matName} ${tDim('(' + matConf + ')')}`)
+            : tRow('Material:', tDim('no library match'))) +
+          (b.merged_from?.length > 1 ? tRow('Merged from:', b.merged_from.join(', ')) : '') +
+          (b.note ? tRow('Note:', b.note.slice(0, 120)) : '');
+        showTip(tipHtml, e);
+      }
+    });
+    g.addEventListener('mouseleave', () => {
+      if (!isStaged) {
+        rect.setAttribute('fill', 'transparent');
+        rect.setAttribute('stroke-width', '1.5');
+      }
+      document.querySelectorAll('.vlm-card').forEach(c => c.classList.remove('hl'));
+      hideTip();
+    });
+    // Click on SVG box also toggles staging (same as clicking the card)
+    g.addEventListener('click', () => {
+      const idx = Q.staged.findIndex(s => s.label === lbl && s.source === 'vlm');
+      if (idx >= 0) Q.staged.splice(idx, 1);
+      else _stageFromVlmBox(b, 'vlm');
+      renderVlmRegionCards(sample.boxes || []);
+      renderVlmSVG();
+      renderStagedList();
+      $('btn-send-queue').disabled = Q.staged.length === 0 || !A.selectedConfig;
+    });
+    g.append(rect, lblEl);
+    svg.append(g);
+  });
+}
+$('vlm-svg').addEventListener('mousemove', positionTip);
+
+function renderVlmRegionCards(boxes) {
+  const list = $('vlm-region-list');
+  if (!list) return;
+  $('vlm-region-count').textContent = boxes.length ? `(${boxes.length})` : '';
+  list.replaceChildren();
+  if (!boxes.length) {
+    list.innerHTML = '<p class="mut" style="font-size:13px;margin:4px 0">No VLM regions.</p>';
+    return;
+  }
+  boxes.forEach(b => {
+    const lbl      = b.label || 'V?';
+    const isSelected = Q.staged.some(s => s.label === lbl && s.source === 'vlm');
+    const card = document.createElement('div');
+    card.className     = 'region-card vlm-card' + (isSelected ? ' region-selected' : '');
+    card.dataset.label = lbl;
+    card.style.borderColor = '';  // CSS handles: neutral default, red when .region-selected
+
+    const chips = (b.elements || []).map(el =>
+      `<span class="el-chip" style="background:${elColor(el)}">${el}</span>`
+    ).join('');
+
+    const matName = b.library?.[0]?.name;
+    const matConf = b.library?.[0]?.confidence || '';
+    const matLine = (matName && matName !== 'no library match')
+      ? `<div class="region-material">${matName} <span class="mut" style="font-size:11px">(${matConf})</span></div>`
+      : `<div class="region-no-match">no library match</div>`;
+
+    const mergedLine = (b.merged_from?.length > 1)
+      ? `<div class="mut" style="font-size:11px">merged ${b.merged_from.join(', ')}</div>` : '';
+
+    const noteLine = b.note
+      ? `<p class="mut" style="font-size:11px;margin:3px 0 0;line-height:1.4">${b.note.slice(0, 90)}${b.note.length > 90 ? '…' : ''}</p>` : '';
+
+    card.innerHTML =
+      `<div class="region-card-top">` +
+        `<span class="region-label">${lbl}</span>` +
+        chips +
+      `</div>` +
+      matLine + mergedLine + noteLine;
+
+    // Click toggles staged
+    card.addEventListener('click', () => {
+      const idx = Q.staged.findIndex(s => s.label === lbl && s.source === 'vlm');
+      if (idx >= 0) Q.staged.splice(idx, 1);
+      else _stageFromVlmBox(b, 'vlm');
+      renderVlmRegionCards(boxes);
+      renderVlmSVG();
+      renderStagedList();
+    });
+
+    // Hover syncs with SVG
+    card.addEventListener('mouseenter', () => {
+      card.classList.add('hl');
+      document.querySelectorAll('#vlm-svg g').forEach(g => {
+        if (g.dataset.label === lbl && !isSelected) {
+          g.querySelector('rect')?.setAttribute('fill', VLM_RED + '22');
+          g.querySelector('rect')?.setAttribute('stroke-width', '2.5');
+        }
+      });
+    });
+    card.addEventListener('mouseleave', () => {
+      card.classList.remove('hl');
+      document.querySelectorAll('#vlm-svg g').forEach(g => {
+        if (g.dataset.label === lbl && !isSelected) {
+          g.querySelector('rect')?.setAttribute('fill', 'transparent');
+          g.querySelector('rect')?.setAttribute('stroke-width', '1.5');
+        }
+      });
+    });
+    list.append(card);
+  });
+}
+
+function fitVlmStage() {
+  const scroll = document.querySelector('.vlm-stage-scroll');
+  const stage  = $('vlm-stage');
+  const img    = $('vlm-img');
+  if (!img.naturalWidth || stage.hidden) return;
+  if (!scroll || scroll.clientHeight === 0) return;
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const scale = Math.min((scroll.clientWidth - 4) / W, (scroll.clientHeight - 4) / H);
+  stage.style.width  = Math.round(W * scale) + 'px';
+  stage.style.height = Math.round(H * scale) + 'px';
+}
+
+$('btn-vlm-prompt').addEventListener('click', () => {
+  const wrap = $('vlm-prompt-wrap');
+  wrap.hidden = !wrap.hidden;
+  $('btn-vlm-prompt').textContent = wrap.hidden ? 'Show' : 'Hide';
+});
+
+/* ══════════════════════════════════════════════════════════════
+   API Key management
+   ══════════════════════════════════════════════════════════════ */
+
+async function refreshKeyStatus() {
+  const res = await api('GET', '/api/key/status');
+  const dot    = $('key-dot');
+  const label  = $('key-status-label');
+  const errLbl = $('key-error-label');
+
+  if (!res.ok) return;
+
+  const hasKey = res.source !== 'none';
+  const hasErr = !!res.last_error;
+
+  const hasWarn = !!res.warning;
+  dot.className = hasErr  ? 'queue-dot disconn'
+                : hasWarn ? 'queue-dot busy'      // amber = key found but suspect
+                : hasKey  ? 'queue-dot conn'
+                :            'queue-dot';
+
+  label.textContent = hasErr  ? `401 — key invalid/expired (${res.source})`
+                    : hasWarn ? `⚠ ${res.source}`
+                    : hasKey  ? `Key active — ${res.source}`
+                    :           'No API key — VLM cleanup will fail';
+
+  if (hasErr || hasWarn) {
+    errLbl.textContent = res.last_error || res.warning;
+    errLbl.hidden = false;
+  } else {
+    errLbl.hidden = true;
+  }
+}
+
+$('btn-key-set').addEventListener('click', async () => {
+  const key = $('key-input').value.trim();
+  if (!key) { toast('Enter a key first', true); return; }
+  const res = await api('POST', '/api/key/set', { key });
+  if (res.ok) {
+    $('key-input').value = '';
+    toast('API key set for this session.');
+    refreshKeyStatus();
+  }
+});
+
+$('btn-key-clear').addEventListener('click', async () => {
+  await api('POST', '/api/key/set', { key: '' });
+  $('key-input').value = '';
+  toast('API key cleared.');
+  refreshKeyStatus();
+});
 
 /* ── Init ── */
 loadConfigs();
+refreshKeyStatus();
