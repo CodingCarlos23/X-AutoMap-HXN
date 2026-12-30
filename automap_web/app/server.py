@@ -15,6 +15,7 @@ import json
 import os
 import pathlib
 import sys
+import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -25,6 +26,8 @@ STATIC   = APP / "static"
 BENCH    = REPO / "benchmarks"
 CONFIGS  = REPO / "configs"
 RUNS     = BENCH / "runs"
+RUN_LOGS = REPO / "run_logs"
+RUN_LOGS.mkdir(exist_ok=True)
 
 # Make benchmark helpers importable
 sys.path.insert(0, str(BENCH))
@@ -36,6 +39,49 @@ import datetime as _dt
 QUEUE_HISTORY: list = []   # [{uid, label, cx_um, cy_um, submitted_at, status}]
 MANUAL_API_KEY: str  = ""  # user-entered key override (never written to disk)
 LAST_VLM_ERROR: str  = ""  # last VLM API error message, cleared on success
+
+# ── Coarse scan state ─────────────────────────────────────────────────────────
+COARSE_STATE: dict = {
+    "running":      False,
+    "status":       "idle",   # idle|starting|running|vlm_tile|done|error|stopped
+    "tile_num":     0,
+    "total_tiles":  0,
+    "scan_id":      None,
+    "db_connected": None,     # True / False / None (not checked yet)
+    "vlm_enabled":  False,
+    "log":          [],       # captured print lines from the coarse scan thread
+    "error":        None,
+}
+_COARSE_ABORT   = threading.Event()
+_COARSE_THREAD: threading.Thread | None = None
+_COARSE_THREAD_ID: int | None = None   # ident of running coarse-scan thread
+_RUN_LOG_FILE = None                   # open file handle for current run log
+
+# ── Stdout capture — mirrors all output to log file + coarse-thread capture ───
+_ORIG_STDOUT = sys.stdout
+
+class _LogCapture:
+    """Write every line to real stdout, to the run log file, and (coarse-thread only)
+    into COARSE_STATE["log"] so the web UI can display it."""
+    def write(self, s):
+        _ORIG_STDOUT.write(s)
+        # Write everything to the log file while one is open
+        if _RUN_LOG_FILE is not None:
+            try:
+                _RUN_LOG_FILE.write(s)
+                _RUN_LOG_FILE.flush()
+            except Exception:
+                pass
+        # Capture into the in-memory log for the UI (coarse-scan thread only)
+        s2 = s.rstrip("\n").rstrip("\r")
+        if s2 and _COARSE_THREAD_ID and threading.current_thread().ident == _COARSE_THREAD_ID:
+            COARSE_STATE["log"].append(s2)
+            if len(COARSE_STATE["log"]) > 200:
+                COARSE_STATE["log"] = COARSE_STATE["log"][-200:]
+    def flush(self):   _ORIG_STDOUT.flush()
+    def __getattr__(self, n): return getattr(_ORIG_STDOUT, n)
+
+sys.stdout = _LogCapture()
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -790,6 +836,378 @@ def key_set(query, body):
     return 200, {"ok": True, "cleared": not bool(key)}
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  Coarse scan — start / status / stop
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _vlm_boxes_to_fine_df(vlm_boxes, tile_dir_path, tile_params):
+    """Convert VLM {x1,y1,x2,y2} normalized boxes to a fine-scan DataFrame (µm).
+
+    Returns a pandas DataFrame with columns {label, cx, cy, num_x, num_y}
+    or None if no boxes or conversion fails.
+    """
+    if not vlm_boxes:
+        return None
+    try:
+        import pandas as pd
+        import tifffile as _tf
+
+        cal   = tile_params.get("calibration_params", {})
+        mpp_x = float(cal.get("microns_per_pixel_x", 1.0))
+        mpp_y = float(cal.get("microns_per_pixel_y", 1.0))
+        ox    = float(cal.get("true_origin_x", 0.0))
+        oy    = float(cal.get("true_origin_y", 0.0))
+
+        # Image pixel dimensions from first TIFF in tile dir
+        h, w = 150, 150
+        for tf in sorted(pathlib.Path(tile_dir_path).glob("scan_*.tiff")):
+            try:
+                arr = _tf.imread(str(tf))
+                while arr.ndim > 2:
+                    arr = arr[0]
+                h, w = arr.shape
+                break
+            except Exception:
+                pass
+
+        rows = []
+        for i, box in enumerate(vlm_boxes):
+            bx = box.get("box", box)
+            cx_px  = (bx["x1"] + bx["x2"]) / 2 * w
+            cy_px  = (bx["y1"] + bx["y2"]) / 2 * h
+            cx_um  = (cx_px - ox) * mpp_x
+            cy_um  = (cy_px - oy) * mpp_y
+            num_x  = max(0.5, (bx["x2"] - bx["x1"]) * w * mpp_x)
+            num_y  = max(0.5, (bx["y2"] - bx["y1"]) * h * mpp_y)
+            rows.append({"label": f"Union Box VLM-V{i+1}", "cx": cx_um, "cy": cy_um,
+                         "num_x": num_x, "num_y": num_y})
+        return pd.DataFrame(rows) if rows else None
+    except Exception as _e:
+        print(f"[COARSE-VLM] _vlm_boxes_to_fine_df error: {_e}", flush=True)
+        return None
+
+
+def _make_tile_benchmark_config(tile_dir_path, real_config, scan_id):
+    """Build a minimal benchmark-format config dict for a single mosaic tile.
+
+    real_config is the user-selected config (benchmark or scan format).
+    Elements come from real_config["elements"] (benchmark format) or
+    real_config["export_params"]["elem_list"] (scan format) — benchmark wins.
+    """
+    # Benchmark configs store elements at top level; scan configs store in export_params
+    elem_list = real_config.get("elements", [])
+    if not elem_list:
+        ep = real_config.get("export_params", {})
+        elem_list = ep.get("elem_list", [])
+        if elem_list and isinstance(elem_list[0], list):
+            elem_list = list({e for sub in elem_list for e in sub})
+    print(f"[COARSE-VLM] Tile elements for detection: {elem_list}", flush=True)
+
+    vlm_model = real_config.get("vlm_cleanup", {}).get("model", "claude-sonnet-4-6")
+    # Pass through the automap_config reference so run_comparison can load calibration.
+    # real_config may be the benchmark config (which has automap_config) or the scan config
+    # (which doesn't). Either way, avoid passing None — omit the key if not set.
+    ac_path = real_config.get("automap_config") or ""
+    return {
+        "run_name":        f"coarse_tile_{scan_id}",
+        "sample_dir":      str(tile_dir_path),
+        "elements":        elem_list,
+        **({"automap_config": ac_path} if ac_path else {}),
+        "automap_raw":     False,
+        "stardist":        {"enabled": False},
+        "vlm":             {"model": vlm_model, "variants": [], "normalize": True,
+                            "upscale": True, "car_cell_px": 5, "car_stretch_pct": 95,
+                            "max_workers": 1},
+        "match_iou":           real_config.get("match_iou", 0.25),
+        "phase_match_overlap": real_config.get("phase_match_overlap", 0.5),
+        "level3":              {"enabled": False},
+        "vlm_cleanup":         {"model": vlm_model, "max_tokens": 16384},
+        "calibration_params":  real_config.get("calibration_params", {}),
+        # Forward detection params so run_comparison uses the config's settings, not defaults
+        "segmentation_params": real_config.get("segmentation_params", {}),
+        "detection_methods":   real_config.get("detection_methods", {}),
+        "morphology_params":   real_config.get("morphology_params", {}),
+    }
+
+
+def _make_on_tile_done(vlm_enabled, real_config):
+    """Return the on_tile_done callback for the coarse scan thread."""
+    def _on_tile_done(out_dir_str, scan_id, tile_num, total_tiles, opencv_result):
+        global COARSE_STATE
+        tile_dir = pathlib.Path(out_dir_str)
+
+        # Always update tile progress
+        COARSE_STATE.update({
+            "tile_num":    tile_num,
+            "total_tiles": total_tiles,
+            "scan_id":     scan_id,
+            "status":      f"tile_{tile_num}_of_{total_tiles}",
+        })
+        print(f"[COARSE-WEB] Tile {tile_num}/{total_tiles} detection done "
+              f"(scan_id={scan_id})", flush=True)
+
+        if not vlm_enabled:
+            print(f"[COARSE-WEB] VLM skipped (not enabled)", flush=True)
+            return None   # use OpenCV tables as-is
+
+        # ── Run VLM cleanup ───────────────────────────────────────────────────
+        COARSE_STATE["status"] = f"vlm_tile_{tile_num}_of_{total_tiles}"
+        print(f"[COARSE-VLM] Running VLM for tile {tile_num}/{total_tiles} ...", flush=True)
+        try:
+            import tempfile, json as _json
+            from opencv_vlm_cleanup import cleanup_run
+            import run_comparison
+
+            # Build a temp config pointing to the tile's TIFF directory
+            tile_cfg = _make_tile_benchmark_config(tile_dir, real_config, scan_id)
+
+            # Write temp config to a tempfile so run_comparison.run() can open it
+            with tempfile.NamedTemporaryFile(
+                    mode="w", suffix=".json", delete=False, dir="/tmp") as _tf:
+                _json.dump(tile_cfg, _tf)
+                tmp_cfg_path = pathlib.Path(_tf.name)
+
+            try:
+                web_run_dir = run_comparison.run(tile_cfg, tmp_cfg_path, no_vlm=True)
+                vlm_res     = cleanup_run(web_run_dir, dry_run=False)
+            finally:
+                tmp_cfg_path.unlink(missing_ok=True)
+
+            # Collect VLM boxes across all samples
+            all_vlm_boxes = []
+            for _s, _sd in vlm_res.get("samples", {}).items():
+                all_vlm_boxes.extend(_sd.get("vlm_cleanup", {}).get("boxes", []))
+
+            n_vlm = len(all_vlm_boxes)
+            print(f"[COARSE-VLM] ✓ Tile {tile_num}/{total_tiles}: "
+                  f"{n_vlm} VLM region(s)", flush=True)
+
+            if n_vlm == 0:
+                print(f"[COARSE-VLM] No VLM regions — falling back to OpenCV", flush=True)
+                return None
+
+            # Convert VLM boxes → fine scan DataFrame
+            tile_params = {}
+            if real_config.get("calibration_params"):
+                tile_params["calibration_params"] = real_config["calibration_params"]
+
+            vlm_df = _vlm_boxes_to_fine_df(all_vlm_boxes, tile_dir, tile_params)
+            if vlm_df is None or vlm_df.empty:
+                print(f"[COARSE-VLM] Box conversion failed — falling back to OpenCV", flush=True)
+                return None
+
+            # Return result with VLM fine-scan tables replacing OpenCV tables
+            import copy
+            override = copy.deepcopy(opencv_result) if opencv_result else {}
+            override["fine_scans_tables"] = {"vlm_cleanup": vlm_df}
+            print(f"[COARSE-VLM] ✓ Using VLM fine scans: {len(vlm_df)} positions", flush=True)
+            return override
+
+        except Exception as _e:
+            import traceback
+            print(f"[COARSE-VLM] ✗ VLM failed tile {tile_num}: {_e} — using OpenCV", flush=True)
+            print(traceback.format_exc(), flush=True)
+            return None   # fall back to OpenCV tables
+
+    return _on_tile_done
+
+
+def _coarse_worker(config_path: str, vlm_enabled: bool):
+    """Background thread: runs mosaic_overlap_scan_auto_relative with VLM hook."""
+    global COARSE_STATE, _COARSE_THREAD_ID, _COARSE_ABORT, _RUN_LOG_FILE
+
+    _COARSE_THREAD_ID = threading.current_thread().ident
+
+    # Open a timestamped log file that captures ALL stdout during this run
+    import datetime as _dt2
+    _cfg_stem = pathlib.Path(config_path).stem
+    _ts       = _dt2.datetime.now().strftime("%Y%m%d_%H%M%S")
+    _log_path = RUN_LOGS / f"run_{_ts}_{_cfg_stem}.txt"
+    _RUN_LOG_FILE = open(_log_path, "w", encoding="utf-8", buffering=1)
+    _RUN_LOG_FILE.write(f"=== AutoMap Pipeline run ===\n"
+                        f"Config : {config_path}\n"
+                        f"VLM    : {vlm_enabled}\n"
+                        f"Started: {_dt2.datetime.now()}\n"
+                        f"{'='*44}\n\n")
+    _RUN_LOG_FILE.flush()
+
+    COARSE_STATE.update({
+        "running":      True,
+        "status":       "starting",
+        "tile_num":     0,
+        "total_tiles":  0,
+        "scan_id":      None,
+        "db_connected": None,
+        "vlm_enabled":  vlm_enabled,
+        "log":          [],
+        "error":        None,
+        "log_file":     str(_log_path),
+    })
+
+    try:
+        cfg_file    = REPO / config_path
+        real_config = json.loads(cfg_file.read_text())
+
+        # Config is self-contained — validated in coarse_start, used directly here.
+        beamline_cfg_path = str(cfg_file)
+        print(f"[COARSE-WEB] Config (self-contained): {cfg_file.name}", flush=True)
+
+        # Quick DB connection check for status display (non-blocking, 2s timeout)
+        db_connected = False
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            def _db_check():
+                from hxntools.CompositeBroker import db
+                return db[-1].start["scan_id"] is not None
+            with ThreadPoolExecutor(max_workers=1) as _ex:
+                db_connected = _ex.submit(_db_check).result(timeout=2)
+        except Exception:
+            pass
+        COARSE_STATE["db_connected"] = db_connected
+        mode = str(real_config.get("execution_params", {}).get("mode", "simulation")).lower()
+        cfg_scan_id = real_config.get("scan_params", {}).get("scan_id")
+        print(f"[COARSE-WEB] ════════════════════════════════════════", flush=True)
+        print(f"[COARSE-WEB] Config      : {cfg_file.name}", flush=True)
+        print(f"[COARSE-WEB] Mode        : {mode}", flush=True)
+        print(f"[COARSE-WEB] scan_id     : {cfg_scan_id!r} (from config)", flush=True)
+        print(f"[COARSE-WEB] DB online   : {db_connected}", flush=True)
+        print(f"[COARSE-WEB] VLM enabled : {vlm_enabled}", flush=True)
+        print(f"[COARSE-WEB] ════════════════════════════════════════", flush=True)
+
+        from automap_hxn.workflows import mosaic_overlap_scan_auto_relative
+        COARSE_STATE["status"] = "running"
+
+        on_tile_done = _make_on_tile_done(vlm_enabled, real_config)
+        mosaic_overlap_scan_auto_relative(
+            beamline_params=beamline_cfg_path,   # motor/queue mechanics
+            initial_scan_path=beamline_cfg_path, # analyze_data_local uses this for elements
+            abort_event=_COARSE_ABORT,
+            on_tile_done=on_tile_done,           # VLM callback overrides with 6el results
+        )
+
+        if _COARSE_ABORT.is_set():
+            COARSE_STATE["status"] = "stopped"
+            print("[COARSE-WEB] Stopped by user.", flush=True)
+        else:
+            COARSE_STATE["status"] = "done"
+            print("[COARSE-WEB] ✓ All tiles complete.", flush=True)
+
+    except Exception as _e:
+        import traceback
+        COARSE_STATE["status"] = "error"
+        COARSE_STATE["error"]  = str(_e)
+        print(f"[COARSE-WEB] ✗ ERROR: {traceback.format_exc()}", flush=True)
+    finally:
+        COARSE_STATE["running"] = False
+        _COARSE_THREAD_ID = None
+        # Close and flush the run log
+        if _RUN_LOG_FILE is not None:
+            try:
+                import datetime as _dt3
+                _RUN_LOG_FILE.write(f"\n{'='*44}\nFinished: {_dt3.datetime.now()}\n"
+                                    f"Status  : {COARSE_STATE['status']}\n")
+                _RUN_LOG_FILE.close()
+            except Exception:
+                pass
+            _RUN_LOG_FILE = None
+
+
+def coarse_start(query, body):
+    """POST /api/coarse-scan/start  body: {config_path, vlm_enabled?}"""
+    global _COARSE_THREAD, _COARSE_ABORT
+    if not body:
+        return 400, {"ok": False, "error": "empty body"}
+    config_path = body.get("config_path", "")
+    if not config_path:
+        return 400, {"ok": False, "error": "config_path required"}
+    cfg_file = REPO / config_path
+    if not cfg_file.exists():
+        return 404, {"ok": False, "error": f"Config not found: {config_path}"}
+    if COARSE_STATE.get("running"):
+        return 409, {"ok": False, "error": "Coarse scan already running"}
+
+    # Strict validation — config must contain all required fields directly.
+    # No automap_config resolution; if anything is missing, tell the user exactly what to add.
+    try:
+        _cfg = json.loads(cfg_file.read_text())
+        _mp  = _cfg.get("mosaic_params", {})
+        _sp  = _cfg.get("scan_params", {})
+        _ep  = _cfg.get("export_params", {})
+        _xp  = _cfg.get("execution_params", {})
+        _missing = []
+        if not (_mp.get("mot1_e") is not None or _sp.get("mot1_e") is not None):
+            _missing.append("mosaic_params.mot1_e  (or scan_params.mot1_e) — tile X end µm")
+        if not (_mp.get("mot1_s") is not None or _sp.get("mot1_s") is not None):
+            _missing.append("mosaic_params.mot1_s  (or scan_params.mot1_s) — tile X start µm")
+        if not (_mp.get("xlen") is not None):
+            _missing.append("mosaic_params.xlen  — total mosaic X extent µm")
+        if not (_mp.get("ylen") is not None):
+            _missing.append("mosaic_params.ylen  — total mosaic Y extent µm")
+        if not _ep.get("data_wd"):
+            _missing.append("export_params.data_wd  — path to folder containing automap_* tile dirs")
+        if not _xp.get("mode"):
+            _missing.append("execution_params.mode  — 'real', 'offline', or 'simulation'")
+        if _missing:
+            return 400, {
+                "ok": False,
+                "error": (
+                    f"'{cfg_file.name}' is missing required fields for the pipeline. "
+                    f"Add these to your JSON config:\n" + "\n".join(f"  • {m}" for m in _missing)
+                ),
+            }
+    except Exception as _ve:
+        return 400, {"ok": False, "error": f"Could not validate config: {_ve}"}
+
+    vlm_enabled = bool(body.get("vlm_enabled", True))
+
+    # Pre-compute tile grid size so UI can draw dots immediately
+    try:
+        _c   = json.loads(cfg_file.read_text())
+        _mp  = _c.get("mosaic_params", {}); _sp = _c.get("scan_params", {})
+        _m1e = float(_mp.get("mot1_e") or _sp.get("mot1_e", 0))
+        _m1s = float(_mp.get("mot1_s") or _sp.get("mot1_s", 0))
+        _gs  = (_m1e - _m1s) * (1 - float(_mp.get("overlap_per", 0)) * 0.01)
+        import numpy as np
+        _nx  = len(np.arange(_gs / 2, float(_mp.get("xlen", _gs)), _gs))
+        _ny  = len(np.arange(_gs / 2, float(_mp.get("ylen", _gs)), _gs))
+        _total_tiles = int(_nx * _ny)
+    except Exception:
+        _total_tiles = 0
+    COARSE_STATE["total_tiles"] = _total_tiles
+
+    _COARSE_ABORT.clear()
+    _COARSE_THREAD = threading.Thread(
+        target=_coarse_worker, args=(config_path, vlm_enabled), daemon=True)
+    _COARSE_THREAD.start()
+    return 200, {"ok": True, "started": True, "vlm_enabled": vlm_enabled,
+                 "total_tiles": _total_tiles}
+
+
+def coarse_status(query, body):
+    """GET /api/coarse-scan/status"""
+    s = dict(COARSE_STATE)
+    s["log_tail"] = s.pop("log", [])[-30:]   # last 30 lines to client
+    return 200, {"ok": True, **s}
+
+
+def coarse_stop(query, body):
+    """POST /api/coarse-scan/stop"""
+    _COARSE_ABORT.set()
+    COARSE_STATE["status"] = "stopping"
+    return 200, {"ok": True}
+
+
+def coarse_open_logs(query, body):
+    """POST /api/coarse-scan/open-logs — open run_logs/ in the file manager."""
+    import subprocess
+    RUN_LOGS.mkdir(exist_ok=True)
+    try:
+        subprocess.Popen(["xdg-open", str(RUN_LOGS)])
+        return 200, {"ok": True, "path": str(RUN_LOGS)}
+    except Exception as _e:
+        return 500, {"ok": False, "error": str(_e), "path": str(RUN_LOGS)}
+
+
 ROUTES = {
     ("GET",  "/api/configs"):          list_configs,
     ("POST", "/api/run-detection"):    run_detection,
@@ -799,10 +1217,15 @@ ROUTES = {
     ("GET",  "/api/key/status"):       key_status,
     ("POST", "/api/key/set"):          key_set,
     # Queue server integration
-    ("GET",  "/api/queue/status"):     queue_status,
-    ("POST", "/api/queue/submit"):     queue_submit,
-    ("GET",  "/api/queue/history"):    queue_history,
-    ("POST", "/api/queue/clear"):      queue_clear,
+    ("GET",  "/api/queue/status"):        queue_status,
+    ("POST", "/api/queue/submit"):        queue_submit,
+    ("GET",  "/api/queue/history"):       queue_history,
+    ("POST", "/api/queue/clear"):         queue_clear,
+    # Coarse scan / Run Pipeline
+    ("POST", "/api/coarse-scan/start"):      coarse_start,
+    ("GET",  "/api/coarse-scan/status"):     coarse_status,
+    ("POST", "/api/coarse-scan/stop"):       coarse_stop,
+    ("POST", "/api/coarse-scan/open-logs"):  coarse_open_logs,
 }
 
 
@@ -869,6 +1292,14 @@ class Handler(SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
+
+    def handle_error(self, request, client_address):
+        # Suppress broken-pipe noise (browser closed connection before response finished)
+        import sys as _sys
+        t, v, _ = _sys.exc_info()
+        if t is BrokenPipeError or (t is ConnectionResetError):
+            return
+        super().handle_error(request, client_address)
 
     def log_message(self, fmt, *args):
         if "/api/" in str(args[0] if args else "") or "code 4" in fmt % args or "code 5" in fmt % args:

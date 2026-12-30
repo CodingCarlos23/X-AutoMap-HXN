@@ -1,0 +1,8 @@
+{
+  "run_name": "BROKEN_pipeline_test",
+  "elements": ["Fe", "Ca"],
+  "vlm_cleanup": {
+    "model": "claude-sonnet-4-6",
+    "max_tokens": 16384
+  }
+}

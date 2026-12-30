@@ -89,7 +89,7 @@ def headless_send_queue_coarse_scan(params_path, remote_seg=True, tiled_client =
 
 
 def mosaic_overlap_scan_auto_relative(beamline_params=None, initial_scan_path=None,
-                                      abort_event=None):
+                                      abort_event=None, on_tile_done=None):
     '''
     # 1. Define the step size for the mosaic grid
     # Since you requested 25 um steps for the grid iteration:
@@ -118,6 +118,51 @@ def mosaic_overlap_scan_auto_relative(beamline_params=None, initial_scan_path=No
     _mode = str(_early_params.get('execution_params', {}).get('mode', 'simulation')).lower()
     _is_real_or_offline = _mode in ('real', 'offline')
     ref_scan_id = _early_params.get('mosaic_params', {}).get('ref_scan_id')
+    _proceed = _early_params.get('execution_params', {}).get('proceed_with_fine_scan', False)
+    _cfg_scan_id = _early_params.get('scan_params', {}).get('scan_id')
+
+    # ── Startup diagnostics ────────────────────────────────────────────────────
+    print(f"[MOSAIC-DIAG] ═══════════════════════════════════════", flush=True)
+    print(f"[MOSAIC-DIAG] Mode              : {_mode}", flush=True)
+    print(f"[MOSAIC-DIAG] scan_id (config)  : {_cfg_scan_id!r}", flush=True)
+    print(f"[MOSAIC-DIAG] proceed_fine_scan : {_proceed}", flush=True)
+    print(f"[MOSAIC-DIAG] ref_scan_id       : {ref_scan_id!r}", flush=True)
+    print(f"[MOSAIC-DIAG] on_tile_done hook : {'yes' if on_tile_done else 'none'}", flush=True)
+
+    # ── Preflight: real mode + no DB + no scan_id = early error ───────────────
+    if _mode == 'real' and _proceed and _cfg_scan_id is None:
+        # Try DataBroker; if offline AND scan_id not set → fail fast with clear message
+        _db_ok = False
+        try:
+            from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FTO
+            def _check_db():
+                from hxntools.CompositeBroker import db
+                return db[-1].start['scan_id']
+            with ThreadPoolExecutor(max_workers=1) as _ex:
+                _db_ok = _ex.submit(_check_db).result(timeout=3) is not None
+        except Exception:
+            pass
+        if not _db_ok:
+            msg = (
+                "[MOSAIC-DIAG] ✗ PREFLIGHT FAIL: mode='real', proceed_with_fine_scan=true,\n"
+                "[MOSAIC-DIAG]   scan_id=null in config, AND DataBroker is offline.\n"
+                "[MOSAIC-DIAG]   Fix: set scan_id in scan_params (e.g. the first tile's scan_id)\n"
+                "[MOSAIC-DIAG]   OR connect to DataBroker before starting.\n"
+                "[MOSAIC-DIAG]   Aborting to prevent silent failure."
+            )
+            print(msg, flush=True)
+            raise RuntimeError(
+                "real mode + proceed_with_fine_scan=true: DataBroker offline and scan_id not set "
+                "in config. Set scan_id in scan_params or connect DataBroker."
+            )
+        print(f"[MOSAIC-DIAG] DB preflight     : ✓ online (scan_id from DB)", flush=True)
+    elif _mode == 'real' and _proceed and _cfg_scan_id is not None:
+        print(f"[MOSAIC-DIAG] DB preflight     : scan_id={_cfg_scan_id} in config → folder detection", flush=True)
+    elif _mode == 'simulation':
+        print(f"[MOSAIC-DIAG] DB preflight     : skipped (simulation mode)", flush=True)
+    elif _mode == 'offline':
+        print(f"[MOSAIC-DIAG] DB preflight     : skipped (offline mode)", flush=True)
+    print(f"[MOSAIC-DIAG] ═══════════════════════════════════════", flush=True)
 
     if _is_real_or_offline:
         status = RM.status()
@@ -178,7 +223,15 @@ def mosaic_overlap_scan_auto_relative(beamline_params=None, initial_scan_path=No
     step_size = float(_bp_sp.get('step_size', 0.25))
     dwell = float(_bp_mp.get('dwell', 0.01))
     mll = bool(_bp_mp.get('mll', False))
-    grid_step = (_bp_mp.get("mot1_e") or _bp_sp.get("mot1_e")) - (_bp_mp.get("mot1_s") or _bp_sp.get("mot1_s"))
+    _mot1_e = _bp_mp.get("mot1_e") or _bp_sp.get("mot1_e")
+    _mot1_s = _bp_mp.get("mot1_s") or _bp_sp.get("mot1_s")
+    if _mot1_e is None or _mot1_s is None:
+        raise ValueError(
+            "Config is missing mot1_e / mot1_s (motor range). "
+            "This looks like a benchmark config, not a scan config. "
+            "Use a config from configs/real_scanning/ for the coarse scan."
+        )
+    grid_step = _mot1_e - _mot1_s
     grid_step = grid_step * (1 - (overlap_per * 0.01))
 
     # 2. Generate the relative step lists
@@ -379,6 +432,21 @@ def mosaic_overlap_scan_auto_relative(beamline_params=None, initial_scan_path=No
                 try:
                     from .analysis import analyze_data_local
                     result = analyze_data_local(scan_id=scan_id, params=tile_params)
+
+                    # ── on_tile_done hook (injected by web UI for VLM per-tile) ──────────
+                    # Called after detection, before fine scan submission.
+                    # Return a modified result dict to override fine_scans_tables,
+                    # or return None to use the OpenCV results unchanged.
+                    if on_tile_done is not None and result is not None:
+                        try:
+                            _override = on_tile_done(out_dir, scan_id, tile_num, total_tiles, result)
+                            if _override is not None:
+                                print(f"[MOSAIC] on_tile_done override accepted for tile {tile_num}", flush=True)
+                                result = _override
+                        except Exception as _cbe:
+                            print(f"[MOSAIC] on_tile_done error (tile {tile_num}): {_cbe} — using OpenCV results", flush=True)
+                    # ── end hook ──────────────────────────────────────────────────────────
+
                     if result and 'fine_scans_tables' in result:
                         unions_only = tile_params.get('segmentation_params', {}).get('unions_only', True)
                         if unions_only:

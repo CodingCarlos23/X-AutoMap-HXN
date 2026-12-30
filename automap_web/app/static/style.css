@@ -44,7 +44,8 @@ button.primary:hover { background: var(--blue-70); }
 button:disabled { opacity: .45; cursor: not-allowed; }
 
 /* ── config card ── */
-.config-grid { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,2fr); gap: 14px; }
+.config-grid { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,2fr); gap: 14px; align-items: start; }
+#config-select { height: 160px; overflow-y: auto; width: 100%; display: block; }
 .kv { display: grid; grid-template-columns: 100px 1fr; gap: 2px 8px; font-size: 13px; }
 .kv span:nth-child(odd) { color: var(--gray-60); }
 select { font: inherit; padding: 4px 8px; border: 1px solid var(--gray-30); border-radius: 4px;
@@ -293,6 +294,9 @@ select[size] option { padding: 5px 8px; }
 .queue-dot.conn   { background: var(--good); }
 .queue-dot.busy   { background: #c97d1a; }
 .queue-dot.disconn { background: var(--bad); }
+
+/* coarse scan tile grid */
+#coarse-tile-grid > div { border-radius: 3px; transition: background .4s; }
 
 .staged-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px;
               border-bottom: 1px solid var(--border); font-size: 13px; }

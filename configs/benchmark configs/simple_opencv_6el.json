@@ -2,27 +2,86 @@
   "run_name": "simple_opencv_6el",
   "sample_dir": "data/7by7_automap/automap_0",
   "elements": ["Fe", "Ca", "S", "Ti", "K", "Si"],
-  "automap_config": "configs/benchmark configs/live_scan_demo_2by2_3groups_intensity_filter_noAr.json",
-  "automap_raw": false,
-  "stardist": {
-    "enabled": false,
-    "model_name": "2D_versatile_fluo",
-    "prob_thresh": 0.5,
-    "nms_thresh": 0.4,
-    "min_size": 10
+
+  "scan_params": {
+    "label": "simple_opencv_6el",
+    "scan_id": 0,
+    "mot1": "zpssx",
+    "mot1_s": -12.5,
+    "mot1_e": 12.5,
+    "mot2": "zpssy",
+    "mot2_s": -12.5,
+    "mot2_e": 12.5,
+    "step_size": 0.25,
+    "exp_t": 0.005,
+    "det_names": ["fs", "eiger2", "xspress3"],
+    "zp_move_flag": 0,
+    "smar_move_flag": 0,
+    "ic1_count": 6000
   },
-  "vlm": {
-    "model": "claude-sonnet-4-6",
-    "variants": [],
-    "normalize": true,
-    "upscale": true,
-    "car_cell_px": 5,
-    "car_stretch_pct": 95,
-    "max_workers": 4
+
+  "mosaic_params": {
+    "xlen": 50.0,
+    "ylen": 50.0,
+    "overlap_per": 0,
+    "dwell": 0.01,
+    "mll": false,
+    "ref_scan_id": null
   },
-  "match_iou": 0.25,
-  "phase_match_overlap": 0.5,
-  "level3": { "enabled": false },
+
+  "export_params": {
+    "elem_list": [
+      ["Fe", "Ca", "S"],
+      ["Ti", "K", "Si"]
+    ],
+    "export_norm": "sclr1_ch4",
+    "data_wd": "/home/codingcarlos/Desktop/Carlos Selected Grid Scans/7by7_automap"
+  },
+
+  "execution_params": {
+    "mode": "real",
+    "proceed_with_fine_scan": true
+  },
+
+  "calibration_params": {
+    "microns_per_pixel_x": 1.5,
+    "microns_per_pixel_y": 1.5,
+    "true_origin_x": 10,
+    "true_origin_y": 10
+  },
+
+  "segmentation_params": {
+    "overlap_thresh": 0.5,
+    "unions_only": true,
+    "blob_detection_method": "simple",
+    "min_threshold_intensity": 50,
+    "min_threshold_area": 100
+  },
+
+  "fine_scan_params": {
+    "step_size_fine": 0.1,
+    "exp_t_fine": 0.005,
+    "fine_scan_pad_ratio": 0.3
+  },
+
+  "morphology_params": {
+    "normalize_kernel_size": [3, 3],
+    "dilate_iterations": 2,
+    "blur_kernel": [3, 3]
+  },
+
+  "detection_methods": {
+    "simple": {
+      "max_area": 50000,
+      "max_threshold": 1000,
+      "threshold_step": 5,
+      "filter_by_color": false,
+      "filter_by_circularity": false,
+      "gui_threshold_values": [50],
+      "gui_min_area_values": [100]
+    }
+  },
+
   "vlm_cleanup": {
     "model": "claude-sonnet-4-6",
     "max_tokens": 16384

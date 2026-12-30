@@ -19,8 +19,8 @@
     <div class="home-cards">
       <button class="home-card" id="btn-mode-automap">
         <div class="home-card-icon">◈</div>
-        <div class="home-card-title">AutoMap Pipeline</div>
-        <div class="home-card-desc">Full XRF analysis workflow — config, OpenCV particle detection, material library, and VLM cleanup.</div>
+        <div class="home-card-title">Automap Offline</div>
+        <div class="home-card-desc">Run detection on already-gathered TIFF data — OpenCV particle detection, material library, and VLM cleanup. No queue needed.</div>
         <div class="home-card-tags">
           <span>Config</span><span>Detect</span><span>Material</span><span>VLM</span>
         </div>
@@ -89,34 +89,83 @@
       </p>
     </section>
 
-    <section class="card">
+    <section class="card" style="align-self:start">
       <h3>Config file</h3>
       <p class="mut" style="font-size:12.5px;margin:0 0 8px">Select a JSON config from configs/</p>
-      <select id="config-select" size="4"><option value="">— loading configs —</option></select>
+      <select id="config-select"><option value="" disabled selected>— Please select a JSON config —</option></select>
       <div class="kv" id="config-info" style="margin-top:12px">
         <span>Sample dir</span><span id="ci-sample" class="mut">—</span>
         <span>Cleanup model</span><span id="ci-model" class="mut">—</span>
       </div>
     </section>
 
-    <section class="card">
-      <h3>Run pipeline</h3>
-      <p class="mut" style="font-size:12.5px;margin:0 0 10px">
-        Step 1-2 runs OpenCV detection + material library (no API calls).<br>
-        Step 3 sends the composite + boxes to Claude for cleanup.
-      </p>
-      <div class="row">
-        <button class="primary" id="btn-detect" disabled>Run detection (steps 1-2)</button>
-        <button id="btn-vlm" disabled>Run VLM cleanup (step 3)</button>
-        <span id="run-status" class="mut"></span>
-      </div>
-      <div id="run-progress" hidden style="margin-top:10px">
-        <div class="bar"><i id="run-progress-fill" style="width:0%"></i></div>
-        <p class="mut" id="run-progress-label" style="font-size:12.5px;margin:4px 0 0"></p>
-      </div>
-      <!-- Compact file listing shown after detection -->
-      <div id="run-files-info" hidden></div>
-    </section>
+    <!-- ── Right column: Coarse Scan + Run Pipeline ── -->
+    <div style="display:flex;flex-direction:column;gap:14px;min-width:0">
+
+      <!-- Run Pipeline -->
+      <section class="card" id="coarse-scan-card">
+        <h3>Run Pipeline <span class="mut" style="font-weight:400;font-size:12.5px">— coarse scan → detect → VLM cleanup → fine scan</span></h3>
+
+        <!-- Status row -->
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+          <span class="queue-dot" id="coarse-dot"></span>
+          <span id="coarse-status-label" class="mut" style="font-size:13px">idle</span>
+          <span id="coarse-tile-label"   class="mut" style="font-size:12px"></span>
+          <span id="coarse-db-label"     class="mut" style="font-size:12px"></span>
+        </div>
+
+        <!-- VLM option -->
+        <div style="margin-bottom:8px">
+          <label style="display:flex;align-items:center;gap:7px;font-size:13px;cursor:pointer;user-select:none">
+            <input type="checkbox" id="coarse-vlm-check" checked style="cursor:pointer">
+            Run VLM cleanup per tile
+            <span class="mut" style="font-size:11.5px">(VLM results → fine scan queue; unchecked = OpenCV results)</span>
+          </label>
+        </div>
+
+        <!-- Action row -->
+        <div class="row">
+          <button class="primary" id="btn-coarse-start" disabled>▶ Run Pipeline</button>
+          <button id="btn-coarse-stop" disabled>■ Stop</button>
+          <button id="btn-open-logs" style="margin-left:auto;font-size:11.5px;padding:3px 10px" title="Open run_logs/ folder">📁 Logs folder</button>
+          <span id="coarse-error-label" hidden style="font-size:12px;color:var(--bad)"></span>
+        </div>
+
+        <!-- Tile grid dots -->
+        <div id="coarse-tile-grid" hidden style="margin-top:10px"></div>
+
+        <!-- Log console -->
+        <div id="coarse-log-box" hidden style="margin-top:8px">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+            <span class="mut" style="font-size:11px">Terminal output</span>
+            <span id="coarse-log-file-label" class="mut" style="font-size:10.5px;font-family:var(--mono)"></span>
+          </div>
+          <pre id="coarse-log"
+               style="font-family:var(--mono);font-size:10.5px;line-height:1.55;
+                      max-height:180px;overflow-y:auto;
+                      background:var(--gray-5);border:1px solid var(--border);
+                      border-radius:4px;padding:7px 10px;margin:0;
+                      white-space:pre-wrap;word-break:break-all"></pre>
+        </div>
+      </section>
+
+      <!-- Run pipeline (offline detection) -->
+      <section class="card" id="run-output-card">
+        <h3 id="run-pipeline-heading">Run pipeline <span class="mut" style="font-weight:400;font-size:12.5px" id="run-pipeline-sub">— OpenCV detection + VLM cleanup on existing TIFFs</span></h3>
+        <div class="row" id="run-pipeline-btns">
+          <button class="primary" id="btn-detect" disabled>Run detection (steps 1-2)</button>
+          <button id="btn-vlm" disabled>Run VLM cleanup (step 3)</button>
+        </div>
+        <!-- hidden elements kept so existing JS references work -->
+        <span id="run-status" hidden></span>
+        <div id="run-progress" hidden>
+          <div class="bar"><i id="run-progress-fill" style="width:0%"></i></div>
+          <p class="mut" id="run-progress-label" style="font-size:12.5px;margin:4px 0 0"></p>
+        </div>
+        <div id="run-files-info" hidden></div>
+      </section>
+
+    </div><!-- end right column -->
 
   </div>
 </main>

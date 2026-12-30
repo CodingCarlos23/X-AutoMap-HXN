@@ -458,8 +458,9 @@ def run(config: dict, config_path: pathlib.Path, no_vlm: bool = False,
     match_iou = float(config.get("match_iou", 0.25))
     phase_thresh = float(config.get("phase_match_overlap", 0.5))
 
-    # AutoMap methods
-    base_cfg = json.loads(_resolve(config["automap_config"]).read_text())
+    # AutoMap methods — load from automap_config reference if present, else use config itself
+    _ac_ref = config.get("automap_config")
+    base_cfg = json.loads(_resolve(_ac_ref).read_text()) if _ac_ref else config
     seg = base_cfg.get("segmentation_params", {})
     automap_methods = []  # (method_id, detector, method_block, dilate)
     detectors = []
@@ -843,7 +844,7 @@ def run(config: dict, config_path: pathlib.Path, no_vlm: bool = False,
         "run": run_dir.name,
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
         "config": config,
-        "automap_config": str(_resolve(config["automap_config"])),
+        "automap_config": str(_resolve(config["automap_config"])) if config.get("automap_config") else None,
         "methods": methods,
         "automap_methods": [mid for mid, *_ in automap_methods],
         "llm_methods": llm_methods,

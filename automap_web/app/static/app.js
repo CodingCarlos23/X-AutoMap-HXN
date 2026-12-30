@@ -140,8 +140,11 @@ async function loadConfigs() {
   A.configs = res.configs || [];
   const sel = $('config-select');
   sel.replaceChildren();
+  const placeholder = new Option('— Please select a JSON config —', '');
+  placeholder.disabled = true;
+  placeholder.selected = true;
+  sel.append(placeholder);
   for (const c of A.configs) sel.append(new Option(c.name, c.path));
-  sel.size = Math.max(4, A.configs.length);
 }
 
 $('config-select').addEventListener('change', e => {
@@ -151,12 +154,14 @@ $('config-select').addEventListener('change', e => {
   if (A.selectedConfig) {
     $('ci-sample').textContent = A.selectedConfig.sample_dir || '—';
     $('ci-model').textContent  = A.selectedConfig.model || '—';
-    $('btn-detect').disabled   = false;
+    $('btn-detect').disabled       = false;
+    $('btn-coarse-start').disabled = COARSE_STATE_RUNNING();
     $('status-badge').textContent = A.selectedConfig.name.replace('.json', '');
     $('status-badge').className   = 'badge live';
   } else {
     $('ci-sample').textContent = '—'; $('ci-model').textContent = '—';
     $('btn-detect').disabled = true; $('btn-vlm').disabled = true;
+    $('btn-coarse-start').disabled = true;
     $('status-badge').textContent = 'no config'; $('status-badge').className = 'badge';
   }
 });
@@ -815,10 +820,21 @@ function enterMode(mode) {
   $('btn-queue-tab').hidden = mode !== 'queue';
 
   if (mode === 'automap' || mode === 'queue') {
-    $('topbar-title').textContent    = mode === 'queue' ? 'AutoMap + Queue' : 'AutoMap Web';
+    $('topbar-title').textContent    = mode === 'queue' ? 'AutoMap + Queue' : 'Automap Offline';
     $('topbar-subtitle').textContent = mode === 'queue'
       ? 'HXN · Detection + fine scan queue submission'
-      : 'HXN · OpenCV detection + VLM cleanup';
+      : 'HXN · OpenCV detection + VLM cleanup on existing TIFFs';
+    // Offline: show detection buttons; Queue: hide buttons, rename heading
+    const isQueue = mode === 'queue';
+    $('run-pipeline-btns').hidden = isQueue;
+    if (isQueue) {
+      $('run-pipeline-heading').innerHTML =
+        '<span style="color:var(--blue-60);font-weight:600">Files created from pipeline</span>';
+    } else {
+      $('run-pipeline-heading').innerHTML =
+        'Run pipeline <span class="mut" style="font-weight:400;font-size:12.5px">' +
+        '— OpenCV detection + VLM cleanup on existing TIFFs</span>';
+    }
     $('automap-tabs').hidden  = false;
     $('status-badge').hidden  = false;
     ['tab-shape'].forEach(id => $(id).hidden = true);
@@ -1534,6 +1550,193 @@ $('btn-key-clear').addEventListener('click', async () => {
   refreshKeyStatus();
 });
 
+/* ══════════════════════════════════════════════════════════════
+   Coarse Scan
+   ══════════════════════════════════════════════════════════════ */
+
+const CS = {
+  pollTimer:  null,
+  prevStatus: 'idle',
+  running:    false,
+};
+function COARSE_STATE_RUNNING() { return CS.running; }
+
+// Status → human label + dot class
+const COARSE_STATUS_INFO = {
+  idle:     { label: 'idle',          dot: '' },
+  starting: { label: 'starting…',     dot: 'queue-dot busy' },
+  running:  { label: 'running',       dot: 'queue-dot busy' },
+  stopping: { label: 'stopping…',     dot: 'queue-dot busy' },
+  done:     { label: '✓ done',        dot: 'queue-dot conn' },
+  stopped:  { label: '■ stopped',     dot: 'queue-dot' },
+  error:    { label: '✗ error',       dot: 'queue-dot disconn' },
+};
+
+function _coarseStatusInfo(raw) {
+  if (!raw) return COARSE_STATUS_INFO.idle;
+  if (raw.startsWith('tile_'))    return { label: 'detecting…',     dot: 'queue-dot busy' };
+  if (raw.startsWith('vlm_tile_')) return { label: 'VLM cleanup…',  dot: 'queue-dot busy' };
+  return COARSE_STATUS_INFO[raw] || { label: raw, dot: 'queue-dot busy' };
+}
+
+$('btn-coarse-start').addEventListener('click', async () => {
+  if (!A.selectedConfig) return;
+  const vlm = $('coarse-vlm-check').checked;
+  const btn = $('btn-coarse-start');
+  btn.disabled = true; btn.textContent = 'Starting…';
+  $('coarse-error-label').hidden = true;
+
+  const res = await api('POST', '/api/coarse-scan/start', {
+    config_path: A.selectedConfig.path,
+    vlm_enabled: vlm,
+  });
+
+  btn.textContent = '▶ Run Pipeline';
+  if (!res.ok) {
+    btn.disabled = false;
+    $('coarse-error-label').textContent = res.error || 'Start failed';
+    $('coarse-error-label').hidden = false;
+    toast(res.error || 'Coarse scan start failed', true);
+    return;
+  }
+  $('btn-coarse-stop').disabled = false;
+  $('coarse-log-box').hidden = false;
+  // Pre-draw all gray dots immediately so grid appears at once
+  if (res.total_tiles > 0) {
+    renderCoarseTileGrid(0, res.total_tiles, 'running');
+    $('coarse-tile-grid').hidden = false;
+  }
+  startCoarsePoll();
+  toast('Coarse scan started.');
+});
+
+$('btn-coarse-stop').addEventListener('click', async () => {
+  await api('POST', '/api/coarse-scan/stop', {});
+  $('btn-coarse-stop').disabled = true;
+  toast('Stop signal sent.');
+});
+
+$('btn-open-logs').addEventListener('click', async () => {
+  const res = await api('POST', '/api/coarse-scan/open-logs', {});
+  if (!res.ok) toast(`Could not open folder: ${res.path}`, true);
+});
+
+function startCoarsePoll() {
+  if (CS.pollTimer) return;
+  pollCoarseScan();
+  CS.pollTimer = setInterval(pollCoarseScan, 2000);
+}
+
+function stopCoarsePoll() {
+  clearInterval(CS.pollTimer);
+  CS.pollTimer = null;
+}
+
+async function pollCoarseScan() {
+  const res = await api('GET', '/api/coarse-scan/status');
+  if (!res.ok) return;
+  renderCoarseStatus(res);
+
+  const terminal = !res.running && ['done','stopped','error'].includes(res.status);
+  if (terminal) {
+    stopCoarsePoll();
+    $('btn-coarse-start').disabled = !A.selectedConfig;
+    $('btn-coarse-stop').disabled = true;
+    if (res.status === 'done' && A.selectedConfig) {
+      toast('Coarse scan done — running detection…');
+      $('btn-detect').click();
+    }
+  }
+}
+
+function renderCoarseStatus(res) {
+  CS.running = !!res.running;
+  const info = _coarseStatusInfo(res.status);
+  $('coarse-dot').className   = info.dot || 'queue-dot';
+  $('coarse-status-label').textContent = info.label;
+
+  // Tile progress label
+  if (res.tile_num && res.total_tiles) {
+    $('coarse-tile-label').textContent = `Tile ${res.tile_num} / ${res.total_tiles}`;
+    renderCoarseTileGrid(res.tile_num, res.total_tiles, res.status);
+    $('coarse-tile-grid').hidden = false;
+  }
+
+  // DB / scan_id label
+  if (res.db_connected !== null && res.db_connected !== undefined) {
+    const scanStr = res.scan_id ? ` · scan_id=${res.scan_id}` : '';
+    $('coarse-db-label').textContent = res.db_connected
+      ? `DB ✓${scanStr}`
+      : `DB offline — folder detection${scanStr}`;
+  } else if (res.status === 'running' || res.status === 'starting') {
+    const mode = A.selectedConfig ? '' : '';
+    $('coarse-db-label').textContent = '';
+  }
+
+  // Error display
+  if (res.error) {
+    $('coarse-error-label').textContent = res.error;
+    $('coarse-error-label').hidden = false;
+  }
+
+  // Log file path label
+  if (res.log_file) {
+    const fname = res.log_file.split('/').pop();
+    $('coarse-log-file-label').textContent = fname;
+    $('coarse-log-box').hidden = false;
+  }
+
+  // Log console
+  const logLines = res.log_tail || [];
+  if (logLines.length) {
+    const pre = $('coarse-log');
+    const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 10;
+    pre.textContent = logLines.join('\n');
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+    $('coarse-log-box').hidden = false;
+  }
+}
+
+function renderCoarseTileGrid(current, total, status) {
+  const grid = $('coarse-tile-grid');
+  // Only rebuild when something meaningful changes
+  const _cacheKey = `${current}-${total}-${allDone}`;
+  if (grid.dataset.cacheKey === _cacheKey) return;
+  grid.dataset.cacheKey = _cacheKey;
+  grid.replaceChildren();
+
+  // Compute best grid width from total tiles (up to 10 per row)
+  const cols = Math.min(total, 10);
+  grid.style.gridTemplateColumns = `repeat(${cols}, 14px)`;
+  grid.style.display = 'grid';
+  grid.style.gap = '3px';
+
+  const allDone = status === 'done' || status === 'stopped';
+  const isVlm   = status && status.startsWith('vlm_tile_');
+  for (let i = 1; i <= total; i++) {
+    const cell = document.createElement('div');
+    cell.title  = `Tile ${i}/${total}`;
+    cell.style.cssText = 'width:14px;height:14px;border-radius:3px;transition:background .3s';
+    cell.style.background =
+      allDone                  ? '#4caf50'   // all green when done
+      : i < current            ? '#4caf50'   // done tile — green
+      : i === current && isVlm ? '#9c27b0'   // VLM step — purple
+      : i === current          ? '#2196f3'   // detecting — blue
+      :                          '#333';     // pending — dark gray
+    grid.append(cell);
+  }
+}
+
 /* ── Init ── */
 loadConfigs();
 refreshKeyStatus();
+// Reconnect to any coarse scan already running when the page loads
+(async () => {
+  const res = await api('GET', '/api/coarse-scan/status');
+  if (res.ok && res.running) {
+    $('btn-coarse-stop').disabled = false;
+    $('coarse-log-box').hidden = false;
+    renderCoarseStatus(res);
+    startCoarsePoll();
+  }
+})();

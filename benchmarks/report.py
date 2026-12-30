@@ -945,7 +945,7 @@ def write_report(results: dict, out: pathlib.Path):
 <header><div class="agency">HXN AutoMap · Benchmark</div>
 <h1>AutoMap (OpenCV, StarDist) vs VLM / LLM</h1>
 <div class="meta">Run {e(results['run'])} · {e(results['created'])} · VLM/LLM model: {e(model)} ·
-AutoMap config: {e(pathlib.Path(results.get('automap_config', '')).name)}</div></header>
+AutoMap config: {e(pathlib.Path(results.get('automap_config') or '').name or '—')}</div></header>
 <nav><a href="#prompts">Prompts &amp; model</a><a href="#counts">Detections</a><a href="#agreement">Box agreement</a><a href="#images">Detection viewer</a>
 <a href="#phase">Phase / material</a><a href="#reconcile">Level 3 agreement</a><a href="#calls">API calls &amp; cost</a><a href="#timing">Timing</a><a href="#files">Files</a></nav>
 <main>
