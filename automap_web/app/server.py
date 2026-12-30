@@ -1123,6 +1123,8 @@ def _coarse_worker(config_path: str, vlm_enabled: bool):
                 pass
             _RUN_LOG_FILE = None
 
+        # Manifest writing deferred — will be added later when multi-run memory is implemented
+
 
 def coarse_start(query, body):
     """POST /api/coarse-scan/start  body: {config_path, vlm_enabled?}"""
@@ -1356,6 +1358,55 @@ def coarse_tile_results(query, body):
         return 500, {"ok": False, "error": str(e)}
 
 
+def coarse_previous_runs(query, body):
+    """GET /api/coarse-scan/previous-runs?config_path=...
+    Returns manifests saved in run_logs/ that match the given config.
+    """
+    config_path = query.get("config_path", "")
+    cfg_stem    = pathlib.Path(config_path).stem if config_path else ""
+    runs = []
+    for mf in sorted(RUN_LOGS.glob("manifest_*.json"), reverse=True):
+        try:
+            m = json.loads(mf.read_text())
+            # Match by config stem or exact path
+            if cfg_stem and cfg_stem not in mf.name and m.get("config_path") != config_path:
+                continue
+            # Verify at least one tile run dir still exists
+            if not any(pathlib.Path(d).exists() for d in m.get("tile_run_dirs", [])):
+                continue
+            runs.append({
+                "manifest":     mf.name,
+                "timestamp":    m.get("timestamp", ""),
+                "config_path":  m.get("config_path", ""),
+                "tile_count":   m.get("tile_count", 0),
+                "vlm_enabled":  m.get("vlm_enabled", False),
+                "finished":     m.get("finished", ""),
+                "tile_run_dirs": m.get("tile_run_dirs", []),
+            })
+        except Exception:
+            pass
+    return 200, {"ok": True, "runs": runs[:20]}
+
+
+def coarse_load_run(query, body):
+    """POST /api/coarse-scan/load-run  body: {tile_run_dirs: [...]}
+    Loads a previous pipeline run into COARSE_STATE so tile-results can serve it.
+    """
+    if not body:
+        return 400, {"ok": False, "error": "empty body"}
+    tile_run_dirs = body.get("tile_run_dirs", [])
+    if not tile_run_dirs:
+        return 400, {"ok": False, "error": "tile_run_dirs required"}
+    # Validate dirs exist
+    missing = [d for d in tile_run_dirs if not pathlib.Path(d).exists()]
+    if missing:
+        return 404, {"ok": False, "error": f"Dirs not found: {missing[:3]}"}
+    COARSE_STATE["tile_run_dirs"] = tile_run_dirs
+    COARSE_STATE["status"]        = "done"   # triggers tile-results to serve
+    print(f"[COARSE-WEB] Loaded previous run — {len(tile_run_dirs)} tile(s)", flush=True)
+    return 200, {"ok": True, "tile_count": len(tile_run_dirs)}
+
+
 def coarse_open_logs(query, body):
     """POST /api/coarse-scan/open-logs — open run_logs/ in the file manager."""
     import subprocess
@@ -1384,8 +1435,10 @@ ROUTES = {
     ("POST", "/api/coarse-scan/start"):        coarse_start,
     ("GET",  "/api/coarse-scan/status"):       coarse_status,
     ("POST", "/api/coarse-scan/stop"):         coarse_stop,
-    ("POST", "/api/coarse-scan/open-logs"):    coarse_open_logs,
-    ("GET",  "/api/coarse-scan/tile-results"): coarse_tile_results,
+    ("POST", "/api/coarse-scan/open-logs"):         coarse_open_logs,
+    ("GET",  "/api/coarse-scan/tile-results"):      coarse_tile_results,
+    ("GET",  "/api/coarse-scan/previous-runs"):     coarse_previous_runs,
+    ("POST", "/api/coarse-scan/load-run"):          coarse_load_run,
 }
 
 

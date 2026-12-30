@@ -149,6 +149,7 @@ async function loadConfigs() {
 
 $('config-select').addEventListener('change', e => {
   $('run-files-info').hidden = true;
+  $('prev-runs-panel').hidden = true;
   const path = e.target.value;
   A.selectedConfig = A.configs.find(c => c.path === path) || null;
   if (A.selectedConfig) {
@@ -158,12 +159,104 @@ $('config-select').addEventListener('change', e => {
     $('btn-coarse-start').disabled = COARSE_STATE_RUNNING();
     $('status-badge').textContent = A.selectedConfig.name.replace('.json', '');
     $('status-badge').className   = 'badge live';
+    // Check for previous runs
+    checkPreviousRuns(path);
   } else {
     $('ci-sample').textContent = '—'; $('ci-model').textContent = '—';
     $('btn-detect').disabled = true; $('btn-vlm').disabled = true;
     $('btn-coarse-start').disabled = true;
     $('status-badge').textContent = 'no config'; $('status-badge').className = 'badge';
   }
+});
+
+async function checkPreviousRuns(configPath) {
+  $('prev-runs-panel').hidden = true;
+  $('run-files-loaded').hidden = true;
+  const res = await api('GET', `/api/coarse-scan/previous-runs?config_path=${encodeURIComponent(configPath)}`);
+  if (!res.ok) return;
+  if (res.runs?.length) {
+    renderPreviousRunsList(res.runs);
+  } else {
+    $('prev-runs-list').innerHTML = '<p class="mut" style="font-size:12px;margin:4px 0">No previous runs found for this config.</p>';
+  }
+}
+
+function renderPreviousRunsList(runs) {
+  const list = $('prev-runs-list');
+  list.replaceChildren();
+  runs.forEach((r, i) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--border)';
+    if (i === runs.length - 1) row.style.borderBottom = 'none';
+    const ts   = r.timestamp ? r.timestamp.replace('_', ' ') : '—';
+    const vlm  = r.vlm_enabled ? '<span style="font-size:10px;background:var(--vlm-red-bg);color:var(--vlm-red);padding:1px 5px;border-radius:3px">VLM</span>' : '';
+    row.innerHTML =
+      `<span style="font-family:var(--mono);font-size:11px">${ts}</span>` +
+      `<span class="mut" style="font-size:11px">${r.tile_count} tile(s)</span>${vlm}` +
+      `<button style="margin-left:auto;font-size:11px;padding:2px 8px">Load</button>`;
+    row.querySelector('button').addEventListener('click', async () => {
+      const btn = row.querySelector('button');
+      btn.disabled = true; btn.textContent = 'Loading…';
+      const loadRes = await api('POST', '/api/coarse-scan/load-run', { tile_run_dirs: r.tile_run_dirs });
+      if (!loadRes.ok) {
+        toast(loadRes.error || 'Load failed', true);
+        btn.disabled = false; btn.textContent = 'Load';
+        return;
+      }
+      $('prev-runs-panel').hidden = true;
+      await loadTileResults(true);   // silent — don't switch tabs
+      showRunFiles(r);
+      toast(`Loaded ${ts} — ${r.tile_count} tile(s).`);
+    });
+    list.append(row);
+  });
+}
+
+function showRunFiles(run) {
+  const box = $('run-files-loaded');
+  if (!run?.tile_run_dirs?.length) { box.hidden = true; return; }
+
+  const SEC = (label) => `<div style="margin-top:7px;font-size:10.5px;font-weight:600;color:var(--gray-60);text-transform:uppercase;letter-spacing:.04em">${label}</div>`;
+  const F   = (name, desc) => `<div style="padding-left:8px;font-size:10.5px;font-family:var(--mono)">${name} <span class="mut" style="font-family:inherit">— ${desc}</span></div>`;
+  const DIR = (path) => `<div style="margin-top:6px;font-size:11px;font-weight:600;color:var(--blue-60);word-break:break-all">${path.replace(/.*benchmarks\/runs\//, 'benchmarks/runs/')}/</div>`;
+
+  const lines = [`<div class="mut" style="font-size:11px;margin-bottom:6px">Files created in this run (${run.tile_count} tile${run.tile_count>1?'s':''}):</div>`];
+
+  run.tile_run_dirs.forEach(dir => {
+    lines.push(DIR(dir));
+    lines.push(SEC('Reports'));
+    lines.push(F('results.json',           'structured detection + phase results'));
+    lines.push(F('index.html',             'benchmark report (interactive viewer)'));
+    lines.push(F('opencv_vlm_cleanup.html','VLM cleanup report'));
+    lines.push(SEC('Detection'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/automap_opencv_simple_standard_det/MASTER_raw_detections.json', 'all raw blob positions'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/automap_opencv_simple_standard_det/phase_detections.json',       'union clusters + material matches'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/automap_opencv_simple_standard_det/phase_all_boxes.png',         'all detection boxes overlay'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/automap_opencv_simple_standard_det/phase_all_unions.png',        'all union regions'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/automap_opencv_simple_standard_det/phase_matches.png',           'matched regions'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/automap_opencv_simple_standard_all_blobs.json',                  'all blobs per method'));
+    lines.push(SEC('Per-element images'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/images/[El]_original.png',      'normalized per-element TIFF views'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/images/[El]_model_input.png',   'preprocessed (dilated) fed to OpenCV'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/images/materials_composite.png','all-element composite'));
+    lines.push(SEC('VLM Cleanup'));
+    lines.push(F('automap_*/vlm_cleanup/vlm_boxes.json',   'VLM region boxes (JSON) → used for fine scan queue'));
+    lines.push(F('automap_*/vlm_cleanup/vlm_input.png',    'composite image sent to Claude'));
+    lines.push(F('automap_*/vlm_cleanup/1_initial_boxes.png','OpenCV boxes before cleanup'));
+    lines.push(F('automap_*/vlm_cleanup/2_library_boxes.png','material library matches'));
+    lines.push(F('automap_*/vlm_cleanup/3_vlm_boxes.png',  'final VLM-cleaned boxes'));
+    lines.push(F('automap_*/vlm_cleanup/prompt.txt',        'full prompt sent to Claude'));
+    lines.push(F('automap_*/vlm_cleanup/reply.txt',         'raw Claude response'));
+    lines.push(F('automap_*/vlm_cleanup/cleanup.json',      'full VLM cleanup result JSON'));
+    lines.push(F('automap_*/automap_opencv_simple_standard/scan_N_[El].tiff', 'element TIFF files used for detection'));
+  });
+
+  box.innerHTML = lines.join('');
+  box.hidden = false;
+}
+
+$('btn-load-run').addEventListener('click', () => {
+  $('prev-runs-panel').hidden = !$('prev-runs-panel').hidden;
 });
 
 /* ── Run Detection (steps 1-2) ── */
@@ -1750,7 +1843,7 @@ const MG = {
 };
 
 /* ── Load tile results after pipeline completes ── */
-async function loadTileResults() {
+async function loadTileResults(_silent = false) {
   const res = await api('GET', '/api/coarse-scan/tile-results');
   if (!res.ok || !res.samples) return;
 
@@ -1766,8 +1859,8 @@ async function loadTileResults() {
 
   buildTileSwitchers();
   renderMosaicAll();
-  // Switch to Detections tab so the grid is immediately visible
-  if (A.mode === 'queue' || A.mode === 'automap') showAutomapTab('detections');
+  // Only auto-switch to Detections tab on live pipeline completion (not on manual load)
+  if (!_silent && (A.mode === 'queue' || A.mode === 'automap')) showAutomapTab('detections');
   toast(`Loaded ${res.tile_count} tile(s). Showing all tiles — click any to focus.`);
 }
 
@@ -2008,8 +2101,12 @@ refreshKeyStatus();
     $('coarse-log-box').hidden = false;
     startCoarsePoll();
   } else if (res.status === 'done') {
-    // Pipeline finished before this page load — restore tile results
-    $('coarse-log-box').hidden = !(res.log_tail?.length || res.log_file);
+    // Pipeline finished before this page load — load tile results silently.
+    // Do NOT show "done" in status (would look like a stale run indicator);
+    // just restore the grid so the tabs are populated.
+    $('coarse-log-box').hidden = true;    // keep log hidden — user didn't run this session
+    $('coarse-status-label').textContent = 'idle';  // reset visual to idle
+    $('coarse-dot').className = 'queue-dot';
     const tileRes = await api('GET', '/api/coarse-scan/tile-results');
     if (tileRes.ok && tileRes.samples && Object.keys(tileRes.samples).length) {
       A.samples    = tileRes.samples;
@@ -2024,7 +2121,9 @@ refreshKeyStatus();
       renderMosaicAll();
     }
   } else {
-    // Idle or fresh server — hide log-box so it doesn't show empty "Terminal output"
+    // Idle or fresh server — keep clean
     $('coarse-log-box').hidden = true;
+    $('coarse-status-label').textContent = 'idle';
+    $('coarse-dot').className = 'queue-dot';
   }
 })();
