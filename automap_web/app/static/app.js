@@ -856,12 +856,16 @@ function showAutomapTab(name) {
   $('tab-queue').hidden = name !== 'queue';
 
   // Re-fit stages now that the tab is visible (they may have been sized while hidden)
-  if (name === 'detections') {
-    if (!$('detect-stage').hidden) { fitDetectStage(); renderDetectionSVG(); }
-  } else if (name === 'material') {
-    if (!$('mat-stage').hidden) { fitMatStage(); renderMaterialSVG(); }
-  } else if (name === 'vlm') {
-    if (!$('vlm-stage').hidden) { fitVlmStage(); renderVlmSVG(); }
+  const tabPrefix = { detections: 'detect', material: 'mat', vlm: 'vlm' }[name];
+  if (tabPrefix) {
+    // Re-render mosaic grid with correct dimensions (was 0 when tab was hidden)
+    if ($(`${tabPrefix}-mosaic-wrap`) && !$(`${tabPrefix}-mosaic-wrap`).hidden) {
+      renderMosaicGrid(tabPrefix);
+    }
+    // Re-fit single-tile stage
+    if (name === 'detections' && !$('detect-stage').hidden) { fitDetectStage(); renderDetectionSVG(); }
+    if (name === 'material'   && !$('mat-stage').hidden)    { fitMatStage(); renderMaterialSVG(); }
+    if (name === 'vlm'        && !$('vlm-stage').hidden)    { fitVlmStage(); renderVlmSVG(); }
   }
 
   // Start/stop queue polling
@@ -1634,7 +1638,11 @@ function stopCoarsePoll() {
 
 async function pollCoarseScan() {
   const res = await api('GET', '/api/coarse-scan/status');
-  if (!res.ok) return;
+  if (!res.ok) {
+    // Server unreachable during run — show warning but keep polling
+    $('coarse-status-label').textContent = 'server unreachable…';
+    return;
+  }
   renderCoarseStatus(res);
 
   const terminal = !res.running && ['done','stopped','error'].includes(res.status);
@@ -1642,9 +1650,9 @@ async function pollCoarseScan() {
     stopCoarsePoll();
     $('btn-coarse-start').disabled = !A.selectedConfig;
     $('btn-coarse-stop').disabled = true;
-    if (res.status === 'done' && A.selectedConfig) {
-      toast('Coarse scan done — running detection…');
-      $('btn-detect').click();
+    if (res.status === 'done') {
+      toast('Coarse scan done — loading tile results…');
+      loadTileResults();
     }
   }
 }
@@ -1699,6 +1707,8 @@ function renderCoarseStatus(res) {
 
 function renderCoarseTileGrid(current, total, status) {
   const grid = $('coarse-tile-grid');
+  const allDone = status === 'done' || status === 'stopped';
+  const isVlm   = status && status.startsWith('vlm_tile_');
   // Only rebuild when something meaningful changes
   const _cacheKey = `${current}-${total}-${allDone}`;
   if (grid.dataset.cacheKey === _cacheKey) return;
@@ -1710,9 +1720,6 @@ function renderCoarseTileGrid(current, total, status) {
   grid.style.gridTemplateColumns = `repeat(${cols}, 14px)`;
   grid.style.display = 'grid';
   grid.style.gap = '3px';
-
-  const allDone = status === 'done' || status === 'stopped';
-  const isVlm   = status && status.startsWith('vlm_tile_');
   for (let i = 1; i <= total; i++) {
     const cell = document.createElement('div');
     cell.title  = `Tile ${i}/${total}`;
@@ -1727,16 +1734,297 @@ function renderCoarseTileGrid(current, total, status) {
   }
 }
 
+/* ══════════════════════════════════════════════════════════════
+   Mosaic tile grid — Detection / Material / VLM tabs
+   ══════════════════════════════════════════════════════════════ */
+
+const MG = {
+  // 'all' = mosaic grid overview; any other value = sample key (e.g. 'automap_0')
+  detect: 'all',
+  mat:    'all',
+  vlm:    'all',
+  // zoom levels (1 = fit)
+  detectZoom: 1,
+  matZoom:    1,
+  vlmZoom:    1,
+};
+
+/* ── Load tile results after pipeline completes ── */
+async function loadTileResults() {
+  const res = await api('GET', '/api/coarse-scan/tile-results');
+  if (!res.ok || !res.samples) return;
+
+  A.samples    = res.samples;
+  A.vlmSamples = {};
+  // Build vlmSamples from tile VLM data embedded in samples
+  for (const [k, s] of Object.entries(res.samples)) {
+    if (s.vlm) A.vlmSamples[k] = s.vlm;
+  }
+  A.currentSample = Object.keys(A.samples)[0] || null;
+  A.hiddenElements.clear();
+  A.selectedElement = null;
+
+  buildTileSwitchers();
+  renderMosaicAll();
+  // Switch to Detections tab so the grid is immediately visible
+  if (A.mode === 'queue' || A.mode === 'automap') showAutomapTab('detections');
+  toast(`Loaded ${res.tile_count} tile(s). Showing all tiles — click any to focus.`);
+}
+
+/* ── Build tile switcher buttons for all three tabs ── */
+function buildTileSwitchers() {
+  const tiles = Object.keys(A.samples);
+  if (!tiles.length) return;
+
+  ['detect', 'mat', 'vlm'].forEach(tab => {
+    const sw   = $(`${tab}-tile-switcher`);
+    const wrap = $(`${tab}-tile-btns`);
+    sw.hidden = false;
+    wrap.replaceChildren();
+
+    // "All" button
+    const allBtn = document.createElement('button');
+    allBtn.className   = 'tile-btn active';
+    allBtn.textContent = '⊞ All';
+    allBtn.addEventListener('click', () => setTileView(tab, 'all'));
+    wrap.append(allBtn);
+
+    // One button per tile
+    tiles.forEach(tile => {
+      const btn = document.createElement('button');
+      btn.className   = 'tile-btn';
+      btn.textContent = tile;
+      btn.dataset.tile = tile;
+      btn.addEventListener('click', () => setTileView(tab, tile));
+      wrap.append(btn);
+    });
+  });
+}
+
+function setTileView(tab, tileKey) {
+  MG[tab] = tileKey;
+  MG[`${tab}Zoom`] = 1;
+
+  // Update button active states
+  document.querySelectorAll(`#${tab}-tile-btns .tile-btn`).forEach(btn => {
+    const isAll  = btn.textContent === '⊞ All';
+    btn.classList.toggle('active', tileKey === 'all' ? isAll : btn.dataset.tile === tileKey);
+  });
+
+  // Show/hide mosaic grid vs single stage
+  const mosaic = $(`${tab}-mosaic-wrap`);
+  const scroll = $(`${tab}-stage-scroll`);
+  if (tileKey === 'all') {
+    mosaic.hidden = false;
+    if (scroll) scroll.hidden = true;
+    renderMosaicGrid(tab);
+  } else {
+    mosaic.hidden = true;
+    if (scroll) scroll.hidden = false;
+    A.currentSample = tileKey;
+    applyTabZoom(tab, 1);
+    if (tab === 'detect')  { renderDetections(); }
+    if (tab === 'mat')     { renderMaterial(); }
+    if (tab === 'vlm')     { renderVlmCleanup(); }
+  }
+}
+
+/* ── Render mosaic grid (all tiles at once) ── */
+function renderMosaicAll() {
+  renderMosaicGrid('detect');
+  renderMosaicGrid('mat');
+  renderMosaicGrid('vlm');
+  // Start in "all" view
+  ['detect', 'mat', 'vlm'].forEach(tab => setTileView(tab, 'all'));
+}
+
+function renderMosaicGrid(tab) {
+  const tiles  = Object.keys(A.samples);
+  const cols   = tiles.length <= 2 ? tiles.length : Math.ceil(Math.sqrt(tiles.length));
+  const rows   = Math.ceil(tiles.length / cols);
+  const wrap   = $(`${tab}-mosaic-wrap`);
+  const grid   = $(`${tab}-mosaic-grid`);
+
+  // Calculate square cell size that fits all tiles within the available viewport
+  const GAP = 4, PAD = 8;
+  const availW = (wrap.clientWidth  || 600) - PAD;
+  const availH = (wrap.clientHeight || 400) - PAD;
+  const cellW  = Math.floor((availW - (cols - 1) * GAP) / cols);
+  const cellH  = Math.floor((availH - (rows - 1) * GAP) / rows);
+  const cell_px = Math.max(60, Math.min(cellW, cellH)); // square, 60px min
+
+  grid.style.gridTemplateColumns = `repeat(${cols}, ${cell_px}px)`;
+  grid.style.gridTemplateRows    = `repeat(${rows}, ${cell_px}px)`;
+  grid.replaceChildren();
+
+  tiles.forEach(tile => {
+    const sample = A.samples[tile];
+    if (!sample?.base_image) return;
+
+    const cell = document.createElement('div');
+    cell.className = 'mosaic-cell';
+    cell.dataset.tile = tile;
+    cell.style.width  = cell_px + 'px';
+    cell.style.height = cell_px + 'px';
+
+    const img = document.createElement('img');
+    img.src = sample.base_image;
+    img.alt = tile;
+
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    img.onload = () => {
+      // VLM boxes are normalized [0,1]; detection/material boxes are in pixel coords
+      if (tab === 'vlm') {
+        svg.setAttribute('viewBox', '0 0 1 1');
+        svg.setAttribute('preserveAspectRatio', 'none');
+      } else {
+        svg.setAttribute('viewBox', `0 0 ${sample.shape?.[1] || 150} ${sample.shape?.[0] || 150}`);
+      }
+      _drawMosaicBoxes(svg, sample, tab);
+    };
+
+    const lbl = document.createElement('div');
+    lbl.className   = 'mosaic-label';
+    lbl.textContent = tile;
+
+    cell.append(img, svg, lbl);
+    cell.addEventListener('click', () => setTileView(tab, tile));
+
+    // Simple hover tooltip for the cell
+    cell.addEventListener('mouseenter', () => cell.style.borderColor = 'var(--blue-60)');
+    cell.addEventListener('mouseleave', () => cell.style.borderColor = '');
+
+    grid.append(cell);
+  });
+}
+
+function _drawMosaicBoxes(svg, sample, tab) {
+  svg.replaceChildren();
+  if (tab === 'detect') {
+    // Draw element boxes
+    for (const [el, boxes] of Object.entries(sample.element_boxes || {})) {
+      const color = sample.element_composite_colors?.[el] || elColor(el);
+      const [h, w] = sample.shape || [150, 150];
+      boxes.forEach(box => {
+        const r = svgEl('rect', {
+          x: (box.x1 * w).toFixed(1), y: (box.y1 * h).toFixed(1),
+          width: Math.max(0.5, (box.x2 - box.x1) * w).toFixed(1),
+          height: Math.max(0.5, (box.y2 - box.y1) * h).toFixed(1),
+          stroke: color, 'stroke-width': '2', fill: 'transparent',
+          'vector-effect': 'non-scaling-stroke',
+        });
+        svg.append(r);
+      });
+    }
+  } else if (tab === 'mat') {
+    // Draw region boxes
+    const [h, w] = sample.shape || [150, 150];
+    (sample.regions || []).forEach(r => {
+      const bn = r.box_norm;
+      if (!bn) return;
+      svg.append(svgEl('rect', {
+        x: (bn.x1 * w).toFixed(1), y: (bn.y1 * h).toFixed(1),
+        width: Math.max(0.5, (bn.x2 - bn.x1) * w).toFixed(1),
+        height: Math.max(0.5, (bn.y2 - bn.y1) * h).toFixed(1),
+        stroke: '#00e5ff', 'stroke-width': '2', fill: 'transparent',
+        'vector-effect': 'non-scaling-stroke',
+      }));
+    });
+  } else if (tab === 'vlm') {
+    // Draw VLM boxes
+    const vlm = A.vlmSamples[sample._tileKey] || sample.vlm;
+    if (!vlm?.boxes) return;
+    (vlm.boxes || []).forEach(b => {
+      const bx = b.box || b;
+      svg.append(svgEl('rect', {
+        x: bx.x1, y: bx.y1,
+        width: Math.max(0.005, bx.x2 - bx.x1), height: Math.max(0.005, bx.y2 - bx.y1),
+        stroke: VLM_RED, 'stroke-width': '2', fill: 'transparent',
+        'vector-effect': 'non-scaling-stroke',
+      }));
+    });
+  }
+}
+
+/* ── Zoom controls ── */
+function applyTabZoom(tab, level) {
+  MG[`${tab}Zoom`] = level;
+  const scroll = $(`${tab}-stage-scroll`);
+  if (!scroll) return;
+  const inner = scroll.firstElementChild?.tagName !== 'DIV' ? scroll : scroll;
+  // Apply via CSS transform on the inner stage
+  const stage = $(`${tab === 'detect' ? 'detect' : tab === 'mat' ? 'mat' : 'vlm'}-stage`);
+  if (stage) {
+    stage.style.transform       = level === 1 ? '' : `scale(${level})`;
+    stage.style.transformOrigin = 'top left';
+    // Expand scroll area to match scaled size
+    if (level > 1) {
+      scroll.style.overflow = 'auto';
+    } else {
+      scroll.style.overflow = 'hidden';
+    }
+  }
+}
+
+function wireZoom(tab) {
+  $(`${tab}-zoom-in`).addEventListener('click', () => {
+    applyTabZoom(tab, Math.min(4, MG[`${tab}Zoom`] * 1.5));
+  });
+  $(`${tab}-zoom-out`).addEventListener('click', () => {
+    applyTabZoom(tab, Math.max(0.25, MG[`${tab}Zoom`] / 1.5));
+  });
+  $(`${tab}-zoom-reset`).addEventListener('click', () => setTileView(tab, 'all'));
+
+  // Mouse wheel zoom on focused stage
+  const scroll = $(`${tab}-stage-scroll`);
+  if (scroll) {
+    scroll.addEventListener('wheel', (e) => {
+      if (MG[tab] === 'all') return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      applyTabZoom(tab, Math.min(4, Math.max(0.25, MG[`${tab}Zoom`] * delta)));
+    }, { passive: false });
+  }
+}
+wireZoom('detect');
+wireZoom('mat');
+wireZoom('vlm');
+
 /* ── Init ── */
 loadConfigs();
 refreshKeyStatus();
-// Reconnect to any coarse scan already running when the page loads
+// Reconnect to any coarse scan state when the page loads
 (async () => {
   const res = await api('GET', '/api/coarse-scan/status');
-  if (res.ok && res.running) {
+  if (!res.ok) return;
+
+  // Always render status so dot/label are correct on load
+  renderCoarseStatus(res);
+
+  if (res.running) {
+    // Pipeline mid-run — reconnect polling and show controls
     $('btn-coarse-stop').disabled = false;
     $('coarse-log-box').hidden = false;
-    renderCoarseStatus(res);
     startCoarsePoll();
+  } else if (res.status === 'done') {
+    // Pipeline finished before this page load — restore tile results
+    $('coarse-log-box').hidden = !(res.log_tail?.length || res.log_file);
+    const tileRes = await api('GET', '/api/coarse-scan/tile-results');
+    if (tileRes.ok && tileRes.samples && Object.keys(tileRes.samples).length) {
+      A.samples    = tileRes.samples;
+      A.vlmSamples = {};
+      for (const [k, s] of Object.entries(tileRes.samples)) {
+        if (s.vlm) A.vlmSamples[k] = s.vlm;
+      }
+      A.currentSample = Object.keys(A.samples)[0] || null;
+      A.hiddenElements.clear();
+      A.selectedElement = null;
+      buildTileSwitchers();
+      renderMosaicAll();
+    }
+  } else {
+    // Idle or fresh server — hide log-box so it doesn't show empty "Terminal output"
+    $('coarse-log-box').hidden = true;
   }
 })();

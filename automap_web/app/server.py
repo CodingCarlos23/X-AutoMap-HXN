@@ -51,6 +51,7 @@ COARSE_STATE: dict = {
     "vlm_enabled":  False,
     "log":          [],       # captured print lines from the coarse scan thread
     "error":        None,
+    "tile_run_dirs": [],      # web benchmark run dirs created per tile during VLM
 }
 _COARSE_ABORT   = threading.Event()
 _COARSE_THREAD: threading.Thread | None = None
@@ -970,13 +971,23 @@ def _make_on_tile_done(vlm_enabled, real_config):
             try:
                 web_run_dir = run_comparison.run(tile_cfg, tmp_cfg_path, no_vlm=True)
                 vlm_res     = cleanup_run(web_run_dir, dry_run=False)
+                # Store run dir so tile-results endpoint can serve it to the UI
+                COARSE_STATE["tile_run_dirs"].append(str(web_run_dir))
             finally:
                 tmp_cfg_path.unlink(missing_ok=True)
 
-            # Collect VLM boxes across all samples
+            # Collect VLM boxes across all samples and persist to disk
+            # so coarse_tile_results can serve them without re-running VLM
             all_vlm_boxes = []
             for _s, _sd in vlm_res.get("samples", {}).items():
-                all_vlm_boxes.extend(_sd.get("vlm_cleanup", {}).get("boxes", []))
+                _boxes = _sd.get("vlm_cleanup", {}).get("boxes", [])
+                all_vlm_boxes.extend(_boxes)
+                # Save per-sample VLM boxes to vlm_boxes.json alongside other VLM artifacts
+                _vdir = web_run_dir / _s / "vlm_cleanup"
+                _vdir.mkdir(parents=True, exist_ok=True)
+                (_vdir / "vlm_boxes.json").write_text(
+                    json.dumps(_boxes, indent=2), encoding="utf-8"
+                )
 
             n_vlm = len(all_vlm_boxes)
             print(f"[COARSE-VLM] ✓ Tile {tile_num}/{total_tiles}: "
@@ -1042,6 +1053,7 @@ def _coarse_worker(config_path: str, vlm_enabled: bool):
         "log":          [],
         "error":        None,
         "log_file":     str(_log_path),
+        "tile_run_dirs": [],
     })
 
     try:
@@ -1197,6 +1209,153 @@ def coarse_stop(query, body):
     return 200, {"ok": True}
 
 
+def coarse_tile_results(query, body):
+    """GET /api/coarse-scan/tile-results
+    Returns detection + VLM results for every tile processed in the last pipeline run.
+    Each tile becomes a separate sample keyed by its folder name (e.g. 'automap_0').
+    """
+    tile_run_dirs = COARSE_STATE.get("tile_run_dirs", [])
+    if not tile_run_dirs:
+        return 404, {"ok": False, "error": "No tile results yet — run the pipeline first."}
+
+    try:
+        from opencv_vlm_cleanup import composite_rgb, upscale, overlap_pairs as _overlap_pairs
+
+        OC = "opencv:simple:standard"
+        all_samples: dict = {}
+        global_run_dir = None  # first run dir for manifest
+
+        for run_dir_str in tile_run_dirs:
+            run_dir = pathlib.Path(run_dir_str)
+            results_path = run_dir / "results.json"
+            if not results_path.exists():
+                continue
+            results = json.loads(results_path.read_text())
+            if global_run_dir is None:
+                global_run_dir = run_dir
+
+            # calibration from results (may be in first sample)
+            cal = {"mpp_x": 1.0, "mpp_y": 1.0, "true_origin_x": 0.0, "true_origin_y": 0.0}
+            for _s, _sd in results.get("samples", {}).items():
+                _c = _sd.get("calibration", {})
+                if _c:
+                    cal = _c
+                break
+
+            for s, sd in results.get("samples", {}).items():
+                elements   = list(sd.get("elements", {}).keys())
+                sample_dir = run_dir / s / "automap_opencv_simple_standard"
+
+                tiffs = []
+                for el in elements:
+                    ef = sd["elements"][el].get("file", "")
+                    tp = sample_dir / ef if ef else None
+                    if tp and tp.exists():
+                        tiffs.append(tp)
+
+                comp = composite_rgb(tiffs) if tiffs else None
+                big  = upscale(comp) if comp is not None else None
+                base_image = _img_to_b64(big) if big is not None else None
+
+                _COMP_COLORS = [
+                    (220,60,60),(60,200,60),(60,120,220),(230,200,50),(160,60,220),
+                    (230,130,40),(50,210,210),(240,100,180),(100,220,80),(50,170,180),
+                ]
+                el_colors = {
+                    el: "#{:02x}{:02x}{:02x}".format(*_COMP_COLORS[i % len(_COMP_COLORS)])
+                    for i, el in enumerate(elements)
+                }
+
+                img_dir  = sample_dir / "images"
+                el_images: dict = {}
+                for el in elements:
+                    el_images[el] = {}
+                    for view, key in (("original", "original"), ("model_input", "input")):
+                        p = img_dir / f"{el}_{view}.png"
+                        if p.exists():
+                            el_images[el][key] = _b64_png(p)
+
+                element_boxes: dict = {}
+                total_boxes = 0
+                for el in elements:
+                    el_boxes = sd["elements"][el].get("boxes", {}).get(OC, [])
+                    element_boxes[el] = el_boxes
+                    total_boxes += len(el_boxes)
+
+                regs = sd.get("phase", {}).get("regions", {}).get(OC, [])
+                overlap_count = 0
+                if regs and big is not None:
+                    overlap_count = _overlap_pairs([r["box"] for r in regs])
+
+                orig_shape = [int(comp.shape[0]), int(comp.shape[1])] if comp is not None else [150, 150]
+
+                regions_out = [
+                    {
+                        "label":      f"R{k+1}",
+                        "box_norm":   r["box"],
+                        "box":        _norm_box_px(r["box"], comp),
+                        "elements":   r.get("elements", []),
+                        "material":   r.get("material", "no library match"),
+                        "confidence": str(r.get("confidence", "—")),
+                        "ratios":     r.get("ratios", {}),
+                    }
+                    for k, r in enumerate(regs)
+                ] if comp is not None else []
+
+                # VLM results for this tile if available
+                vlm_dir        = run_dir / s / "vlm_cleanup"
+                vlm_input_path = vlm_dir / "vlm_input.png"
+                vlm_boxes_path = vlm_dir / "3_vlm_boxes.png"
+                prompt_path    = vlm_dir / "prompt.txt"
+                vlm_data = None
+                if vlm_dir.exists():
+                    _vlm_boxes_file = vlm_dir / "vlm_boxes.json"
+                    if _vlm_boxes_file.exists():
+                        try:
+                            _boxes = json.loads(_vlm_boxes_file.read_text())
+                            vlm_data = {
+                                "vlm_input_image": _b64_png(vlm_input_path) if vlm_input_path.exists() else None,
+                                "vlm_boxes_image": _b64_png(vlm_boxes_path) if vlm_boxes_path.exists() else None,
+                                "boxes": [{**b, "label": f"V{i+1}"} for i, b in enumerate(_boxes)],
+                                "summary": f"{len(_boxes)} VLM region(s)",
+                                "stats": {"vlm_boxes": len(_boxes)},
+                                "prompt": prompt_path.read_text(encoding="utf-8") if prompt_path.exists() else None,
+                            }
+                        except Exception:
+                            pass
+
+                # Use tile folder name as the sample key so the UI shows "automap_0" etc.
+                tile_key = s  # e.g. "automap_0"
+                run_rel  = str(run_dir.relative_to(REPO))
+                all_samples[tile_key] = {
+                    "elements":                 elements,
+                    "base_image":               base_image,
+                    "element_composite_colors": el_colors,
+                    "el_images":                el_images,
+                    "element_boxes":            element_boxes,
+                    "stats": {
+                        "total_element_boxes": total_boxes,
+                        "library_regions":     len(regs),
+                        "overlap_pairs":       overlap_count,
+                    },
+                    "regions":     regions_out,
+                    "shape":       orig_shape,
+                    "calibration": cal,
+                    "run_dir":     run_rel,
+                    "vlm":         vlm_data,
+                }
+
+        if not all_samples:
+            return 404, {"ok": False, "error": "Tile run dirs found but no results loaded."}
+
+        return 200, {"ok": True, "samples": all_samples, "tile_count": len(all_samples)}
+
+    except Exception as e:
+        import traceback
+        print(f"[tile-results] ERROR: {traceback.format_exc()}", flush=True)
+        return 500, {"ok": False, "error": str(e)}
+
+
 def coarse_open_logs(query, body):
     """POST /api/coarse-scan/open-logs — open run_logs/ in the file manager."""
     import subprocess
@@ -1222,10 +1381,11 @@ ROUTES = {
     ("GET",  "/api/queue/history"):       queue_history,
     ("POST", "/api/queue/clear"):         queue_clear,
     # Coarse scan / Run Pipeline
-    ("POST", "/api/coarse-scan/start"):      coarse_start,
-    ("GET",  "/api/coarse-scan/status"):     coarse_status,
-    ("POST", "/api/coarse-scan/stop"):       coarse_stop,
-    ("POST", "/api/coarse-scan/open-logs"):  coarse_open_logs,
+    ("POST", "/api/coarse-scan/start"):        coarse_start,
+    ("GET",  "/api/coarse-scan/status"):       coarse_status,
+    ("POST", "/api/coarse-scan/stop"):         coarse_stop,
+    ("POST", "/api/coarse-scan/open-logs"):    coarse_open_logs,
+    ("GET",  "/api/coarse-scan/tile-results"): coarse_tile_results,
 }
 
 

@@ -57,7 +57,7 @@
     <button role="tab" data-tab="detections">Detections</button>
     <button role="tab" data-tab="material">Material</button>
     <button role="tab" data-tab="vlm">VLM Cleanup</button>
-    <button role="tab" data-tab="queue" id="btn-queue-tab" hidden>Queue ⬡</button>
+    <button role="tab" data-tab="queue" id="btn-queue-tab" hidden style="display:none">Queue ⬡</button>
   </nav>
   <button id="btn-home" class="btn-home">← Home</button>
 </header>
@@ -186,6 +186,16 @@
         <span id="detect-file-info" class="file-path-info"></span>
       </div>
       <div class="stats-row" id="detect-stats" hidden></div>
+      <!-- Tile switcher + zoom -->
+      <div class="tile-switcher" id="detect-tile-switcher" hidden>
+        <span class="mut" style="font-size:11px">Tile:</span>
+        <div id="detect-tile-btns" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+        <div class="zoom-controls">
+          <button class="zoom-btn" id="detect-zoom-in"  title="Zoom in">+</button>
+          <button class="zoom-btn" id="detect-zoom-out" title="Zoom out">−</button>
+          <button class="zoom-btn" id="detect-zoom-reset" title="Show all tiles">⤢</button>
+        </div>
+      </div>
       <div class="vbar">
         <div class="btn-group" id="detect-view-ctl">
           <button class="seg active" data-val="composite">Composite</button>
@@ -204,7 +214,12 @@
           <button class="seg" data-val="off">Tips off</button>
         </div>
       </div>
-      <div class="detect-stage-scroll">
+      <!-- Mosaic grid (all tiles) -->
+      <div id="detect-mosaic-wrap" hidden style="flex:1;min-height:0;overflow:hidden">
+        <div class="mosaic-grid" id="detect-mosaic-grid"></div>
+      </div>
+      <!-- Single tile stage -->
+      <div class="detect-stage-scroll" id="detect-stage-scroll">
         <div class="detect-stage" id="detect-stage" hidden>
           <img id="detect-img" alt="detection composite">
           <svg id="detect-svg" xmlns="http://www.w3.org/2000/svg"></svg>
@@ -222,6 +237,15 @@
 
     <section class="card viewer-tab-main">
       <h3>Material library regions</h3>
+      <div class="tile-switcher" id="mat-tile-switcher" hidden>
+        <span class="mut" style="font-size:11px">Tile:</span>
+        <div id="mat-tile-btns" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+        <div class="zoom-controls">
+          <button class="zoom-btn" id="mat-zoom-in">+</button>
+          <button class="zoom-btn" id="mat-zoom-out">−</button>
+          <button class="zoom-btn" id="mat-zoom-reset" title="Show all tiles">⤢</button>
+        </div>
+      </div>
       <div class="vbar">
         <div class="btn-group" id="mat-boxes-ctl">
           <button class="seg active" data-val="on">Boxes on</button>
@@ -232,7 +256,10 @@
           <button class="seg" data-val="off">Tooltips off</button>
         </div>
       </div>
-      <div class="mat-stage-scroll">
+      <div id="mat-mosaic-wrap" hidden style="flex:1;min-height:0;overflow:hidden">
+        <div class="mosaic-grid" id="mat-mosaic-grid"></div>
+      </div>
+      <div class="mat-stage-scroll" id="mat-stage-scroll">
         <div class="mat-stage" id="mat-stage" hidden>
           <img id="material-img" alt="material composite">
           <svg id="material-svg" xmlns="http://www.w3.org/2000/svg"></svg>
@@ -268,7 +295,19 @@
 
     <section class="card viewer-tab-main">
       <h3>VLM cleanup result</h3>
-      <div class="vlm-stage-scroll">
+      <div class="tile-switcher" id="vlm-tile-switcher" hidden>
+        <span class="mut" style="font-size:11px">Tile:</span>
+        <div id="vlm-tile-btns" style="display:flex;gap:4px;flex-wrap:wrap"></div>
+        <div class="zoom-controls">
+          <button class="zoom-btn" id="vlm-zoom-in">+</button>
+          <button class="zoom-btn" id="vlm-zoom-out">−</button>
+          <button class="zoom-btn" id="vlm-zoom-reset" title="Show all tiles">⤢</button>
+        </div>
+      </div>
+      <div id="vlm-mosaic-wrap" hidden style="flex:1;min-height:0;overflow:hidden">
+        <div class="mosaic-grid" id="vlm-mosaic-grid"></div>
+      </div>
+      <div class="vlm-stage-scroll" id="vlm-stage-scroll">
         <div class="vlm-stage" id="vlm-stage" hidden>
           <img id="vlm-img" alt="VLM composite">
           <svg id="vlm-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1" preserveAspectRatio="none"></svg>

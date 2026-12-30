@@ -67,6 +67,27 @@ select[size] option { padding: 5px 8px; }
 .viewer-wrap img { max-width: 100%; max-height: 100%; width: auto; height: auto;
                    image-rendering: pixelated; display: block; }
 
+/* ── mosaic tile grid ── */
+.tile-switcher { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
+.tile-btn { font-size: 11px; padding: 2px 9px; border-radius: 3px; }
+.tile-btn.active { background: var(--blue-60); color: #fff; border-color: var(--blue-60); }
+.zoom-controls { display: flex; gap: 4px; margin-left: auto; }
+.zoom-btn { font-size: 13px; padding: 1px 7px; min-width: 26px; }
+
+/* mosaic grid — cell size set by JS to fit all tiles as squares */
+.mosaic-grid { display: grid; gap: 4px; padding: 4px; overflow: auto;
+               box-sizing: border-box; align-content: center; justify-content: center; }
+.mosaic-cell { position: relative; cursor: pointer; border: 2px solid transparent;
+               border-radius: 4px; overflow: hidden; background: #000; flex-shrink: 0; }
+.mosaic-cell:hover { border-color: var(--blue-60); }
+.mosaic-cell.mosaic-active { border-color: #4caf50; }
+.mosaic-cell img { width: 100%; height: 100%; display: block;
+                   image-rendering: pixelated; object-fit: contain; }
+.mosaic-cell svg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+.mosaic-label { position: absolute; bottom: 3px; left: 4px; font-size: 10px; color: #fff;
+                background: rgba(0,0,0,.65); padding: 1px 5px; border-radius: 2px;
+                font-family: var(--mono); pointer-events: none; }
+
 /* ── detection tab ── */
 #tab-detections { overflow: hidden; }
 .detect-layout { display: grid; grid-template-columns: 220px minmax(0,1fr); gap: 14px; height: 100%; align-items: stretch; }
